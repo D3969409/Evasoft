@@ -46,10 +46,13 @@ jobs:
           SECRET_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$SECRET_KEYSTORE" ]; then
-            echo "$SECRET_KEYSTORE" | base64 -d > debug.keystore
+            if ! printf '%s' "$SECRET_KEYSTORE" | tr -d '[:space:]' | base64 -d > debug.keystore; then
+              echo "::error::El secreto DEBUG_KEYSTORE_BASE64 no tiene un formato base64 válido. Vuelve a copiar el contenido completo de debug.keystore.base64."
+              exit 1
+            fi
             echo "debug.keystore restaurado desde GitHub Secrets."
           elif [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             echo "debug.keystore restaurado desde debug.keystore.base64 (compatible con Firebase Google Sign-In)."
           else
             echo "Generando debug.keystore temporal en el runner..."

@@ -22,8 +22,10 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Preparar Gradle Wrapper y caché
+      - name: Preparar Gradle 9.3.1 y caché
         uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.3.1"
 
       - name: Aceptar licencias de Android SDK
         run: |
@@ -62,8 +64,12 @@ jobs:
 
       - name: Compilar APK (debug)
         run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          else
+            gradle :app:assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Subir APK descargable
         uses: actions/upload-artifact@v4

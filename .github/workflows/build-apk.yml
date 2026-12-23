@@ -27,7 +27,7 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Aceptar licencias de Android SDK
+      - name: Aceptar licencias y preparar Android SDK 37
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
@@ -35,6 +35,10 @@ jobs:
           SDKMANAGER="$(command -v sdkmanager || echo "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager")"
           if [ -x "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platforms;android-37.0" "build-tools;37.0.0" || true
+          fi
+          if [ -d "$SDK_DIR/platforms/android-37.0" ] && [ ! -e "$SDK_DIR/platforms/android-37" ]; then
+            ln -s "$SDK_DIR/platforms/android-37.0" "$SDK_DIR/platforms/android-37"
           fi
 
       - name: Restaurar debug.keystore
@@ -62,6 +66,24 @@ jobs:
             keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
           fi
 
+      - name: Verificar o restaurar google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "app/google-services.json restaurado desde GitHub Secrets."
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::Falta app/google-services.json. Sube app/google-services.json a tu repositorio o agrégalo en Settings -> Secrets and variables -> Actions como GOOGLE_SERVICES_JSON."
+            exit 1
+          fi
+          if ! grep -Eq '"client_type"[[:space:]]*:[[:space:]]*3' app/google-services.json; then
+            echo "::error::app/google-services.json no contiene el cliente OAuth web (client_type: 3) necesario para generar default_web_client_id."
+            exit 1
+          fi
+          echo "app/google-services.json verificado."
+
       - name: Compilar APK (debug)
         run: |
           if [ -f gradlew ]; then
@@ -72,7 +94,7 @@ jobs:
           fi
 
       - name: Subir APK descargable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GrupoEvasoft-APK
           path: app/build/outputs/apk/debug/app-debug.apk

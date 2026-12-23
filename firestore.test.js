@@ -307,3 +307,80 @@ test("Suspended employee (active=false) loses access immediately", async () => {
   await assertFails(ws(empDb).collection("employees").get());
   await assertFails(ws(empDb).collection("goals").get());
 });
+
+test("Seed batch succeeds when workspaces/evasoft already exists (and overwriting createdAt is rejected)", async () => {
+  const adminDb = adminCtx();
+  const t1 = new Date(Date.now() - 10000);
+  const t2 = new Date(Date.now() - 2000);
+
+  // ensureWorkspaceMeta creates workspaces/evasoft first
+  await assertSucceeds(
+    ws(adminDb).set({
+      companyName: "Grupo Evasoft",
+      superAdminEmail: ADMIN_EMAIL,
+      createdAt: t1,
+      updatedAt: t1,
+    })
+  );
+
+  // Overwriting workspaces/evasoft with a new createdAt must fail (this was the bug in seedInitialData)
+  await assertFails(
+    ws(adminDb).set({
+      companyName: "Grupo Evasoft",
+      superAdminEmail: ADMIN_EMAIL,
+      createdAt: t2,
+      updatedAt: t2,
+    })
+  );
+
+  // Fixed seedInitialData skips workspaceRef when it already exists and batch-writes seed docs
+  const batch = adminDb.batch();
+  batch.set(ws(adminDb).collection("employees").doc("seed_emp_1"), {
+    code: "EMP-001",
+    fullName: "Carlos Méndez Ruiz",
+    roleTitle: "Coordinador Operativo",
+    department: "Operaciones",
+    phone: "9611004821",
+    active: true,
+    createdBy: ADMIN_UID,
+    createdAt: t2,
+    updatedAt: t2,
+  });
+  batch.set(ws(adminDb).collection("goals").doc("seed_goal_1"), {
+    title: "Reducción de tiempos de folio",
+    department: "Operaciones",
+    targetValue: 90,
+    currentValue: 68,
+    unit: "%",
+    dueDate: "2026-12-31",
+    status: "ACTIVA",
+    notes: "Optimizar validaciones entre compras y dirección.",
+    createdBy: ADMIN_UID,
+    createdAt: t2,
+    updatedAt: t2,
+  });
+  batch.set(ws(adminDb).collection("folios").doc("seed_folio_1"), {
+    folioNumber: "EV-2026-0101",
+    title: "Mantenimiento preventivo servidores",
+    category: "Soporte",
+    assignedTo: "Jorge Herrera Cruz",
+    amount: 12500,
+    status: "APROBADO",
+    notes: "Registro inicial cargado automáticamente en la nube.",
+    createdBy: ADMIN_UID,
+    createdAt: t2,
+    updatedAt: t2,
+  });
+  batch.set(ws(adminDb).collection("directoryUsers").doc("seed_super_admin"), {
+    fullName: "Emilio Dario Torres Angel",
+    email: ADMIN_EMAIL,
+    accessRole: "SUPER_ADMIN",
+    department: "Dirección General",
+    active: true,
+    createdBy: ADMIN_UID,
+    createdAt: t2,
+    updatedAt: t2,
+  });
+  await assertSucceeds(batch.commit());
+});
+

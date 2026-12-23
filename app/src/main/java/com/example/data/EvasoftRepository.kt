@@ -105,19 +105,26 @@ class EvasoftRepository(
     }
 
     private suspend fun ensureWorkspaceMeta() {
+        val snap = try {
+            workspaceRef.get().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, workspaceRef.path)
+            return
+        }
+        if (snap.exists()) return
+
         try {
-            val snap = workspaceRef.get().await()
-            if (!snap.exists()) {
-                val ts = FieldValue.serverTimestamp()
-                workspaceRef.set(
-                    mapOf(
-                        "companyName" to "Grupo Evasoft",
-                        "superAdminEmail" to SUPER_ADMIN_EMAIL,
-                        "createdAt" to ts,
-                        "updatedAt" to ts
-                    )
-                ).await()
-            }
+            val ts = FieldValue.serverTimestamp()
+            workspaceRef.set(
+                mapOf(
+                    "companyName" to "Grupo Evasoft",
+                    "superAdminEmail" to SUPER_ADMIN_EMAIL,
+                    "createdAt" to ts,
+                    "updatedAt" to ts
+                )
+            ).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -687,19 +694,29 @@ class EvasoftRepository(
     suspend fun seedInitialData(): Result<Unit> {
         return try {
             val uid = requireUid()
+            val wsExists = workspaceRef.get().await().exists()
+            val existingEmpIds = employeesCol.get().await().documents.mapTo(hashSetOf()) { it.id }
+            val existingGoalIds = goalsCol.get().await().documents.mapTo(hashSetOf()) { it.id }
+            val existingFolioIds = foliosCol.get().await().documents.mapTo(hashSetOf()) { it.id }
+            val existingDirIds = directoryUsersCol.get().await().documents.mapTo(hashSetOf()) { it.id }
+
             val batch = db.batch()
             val ts = FieldValue.serverTimestamp()
+            var writeCount = 0
 
-            // Workspace meta
-            batch.set(
-                workspaceRef,
-                mapOf(
-                    "companyName" to "Grupo Evasoft",
-                    "superAdminEmail" to SUPER_ADMIN_EMAIL,
-                    "createdAt" to ts,
-                    "updatedAt" to ts
+            // Workspace meta (only create if missing; never overwrite immutable createdAt)
+            if (!wsExists) {
+                batch.set(
+                    workspaceRef,
+                    mapOf(
+                        "companyName" to "Grupo Evasoft",
+                        "superAdminEmail" to SUPER_ADMIN_EMAIL,
+                        "createdAt" to ts,
+                        "updatedAt" to ts
+                    )
                 )
-            )
+                writeCount++
+            }
 
             // Sample employees
             val seedEmployees = listOf(
@@ -709,20 +726,24 @@ class EvasoftRepository(
                 Triple("EMP-004", "Sofía Navarro León", Pair("Ejecutiva de Compras", "Compras"))
             )
             seedEmployees.forEachIndexed { idx, (code, name, roleDept) ->
-                batch.set(
-                    employeesCol.document("seed_emp_${idx + 1}"),
-                    mapOf(
-                        "code" to code,
-                        "fullName" to name,
-                        "roleTitle" to roleDept.first,
-                        "department" to roleDept.second,
-                        "phone" to "961${100 + idx}482${idx + 1}",
-                        "active" to true,
-                        "createdBy" to uid,
-                        "createdAt" to ts,
-                        "updatedAt" to ts
+                val docId = "seed_emp_${idx + 1}"
+                if (docId !in existingEmpIds) {
+                    batch.set(
+                        employeesCol.document(docId),
+                        mapOf(
+                            "code" to code,
+                            "fullName" to name,
+                            "roleTitle" to roleDept.first,
+                            "department" to roleDept.second,
+                            "phone" to "961${100 + idx}482${idx + 1}",
+                            "active" to true,
+                            "createdBy" to uid,
+                            "createdAt" to ts,
+                            "updatedAt" to ts
+                        )
                     )
-                )
+                    writeCount++
+                }
             }
 
             // Sample goals
@@ -738,23 +759,27 @@ class EvasoftRepository(
                 "Meta trimestral superada por equipo técnico."
             )
             goalsData.forEachIndexed { idx, (title, target, current) ->
-                val st = if (current >= target) GoalStatus.COMPLETADA.name else GoalStatus.ACTIVA.name
-                batch.set(
-                    goalsCol.document("seed_goal_${idx + 1}"),
-                    mapOf(
-                        "title" to title,
-                        "department" to goalDepts[idx],
-                        "targetValue" to target,
-                        "currentValue" to current,
-                        "unit" to "%",
-                        "dueDate" to "2026-12-31",
-                        "status" to st,
-                        "notes" to goalNotes[idx],
-                        "createdBy" to uid,
-                        "createdAt" to ts,
-                        "updatedAt" to ts
+                val docId = "seed_goal_${idx + 1}"
+                if (docId !in existingGoalIds) {
+                    val st = if (current >= target) GoalStatus.COMPLETADA.name else GoalStatus.ACTIVA.name
+                    batch.set(
+                        goalsCol.document(docId),
+                        mapOf(
+                            "title" to title,
+                            "department" to goalDepts[idx],
+                            "targetValue" to target,
+                            "currentValue" to current,
+                            "unit" to "%",
+                            "dueDate" to "2026-12-31",
+                            "status" to st,
+                            "notes" to goalNotes[idx],
+                            "createdBy" to uid,
+                            "createdAt" to ts,
+                            "updatedAt" to ts
+                        )
                     )
-                )
+                    writeCount++
+                }
             }
 
             // Sample folios
@@ -778,39 +803,49 @@ class EvasoftRepository(
                 FolioStatus.PENDIENTE.name
             )
             foliosSeed.forEachIndexed { idx, (num, title, amount) ->
+                val docId = "seed_folio_${idx + 1}"
+                if (docId !in existingFolioIds) {
+                    batch.set(
+                        foliosCol.document(docId),
+                        mapOf(
+                            "folioNumber" to num,
+                            "title" to title,
+                            "category" to folioCats[idx],
+                            "assignedTo" to folioAssignees[idx],
+                            "amount" to amount,
+                            "status" to folioStatuses[idx],
+                            "notes" to "Registro inicial cargado automáticamente en la nube.",
+                            "createdBy" to uid,
+                            "createdAt" to ts,
+                            "updatedAt" to ts
+                        )
+                    )
+                    writeCount++
+                }
+            }
+
+            // Register primary Super Admin in directoryUsers
+            val superAdminDocId = "seed_super_admin"
+            if (superAdminDocId !in existingDirIds) {
                 batch.set(
-                    foliosCol.document("seed_folio_${idx + 1}"),
+                    directoryUsersCol.document(superAdminDocId),
                     mapOf(
-                        "folioNumber" to num,
-                        "title" to title,
-                        "category" to folioCats[idx],
-                        "assignedTo" to folioAssignees[idx],
-                        "amount" to amount,
-                        "status" to folioStatuses[idx],
-                        "notes" to "Registro inicial cargado automáticamente en la nube.",
+                        "fullName" to "Emilio Dario Torres Angel",
+                        "email" to SUPER_ADMIN_EMAIL,
+                        "accessRole" to AccessRole.SUPER_ADMIN.name,
+                        "department" to "Dirección General",
+                        "active" to true,
                         "createdBy" to uid,
                         "createdAt" to ts,
                         "updatedAt" to ts
                     )
                 )
+                writeCount++
             }
 
-            // Register primary Super Admin in directoryUsers
-            batch.set(
-                directoryUsersCol.document("seed_super_admin"),
-                mapOf(
-                    "fullName" to "Emilio Dario Torres Angel",
-                    "email" to SUPER_ADMIN_EMAIL,
-                    "accessRole" to AccessRole.SUPER_ADMIN.name,
-                    "department" to "Dirección General",
-                    "active" to true,
-                    "createdBy" to uid,
-                    "createdAt" to ts,
-                    "updatedAt" to ts
-                )
-            )
-
-            batch.commit().await()
+            if (writeCount > 0) {
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

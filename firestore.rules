@@ -1,0 +1,246 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Zero-Trust Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidTimestamp(value) {
+      return value is timestamp && value <= request.time;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidWorkspaceProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 80 &&
+        isValidOptionalString(data, 'superAdminName', 100) &&
+        isValidOptionalString(data, 'superAdminEmail', 120) &&
+        isValidOptionalString(data, 'superAdminPasswordHash', 256) &&
+        isValidOptionalString(data, 'superAdminPasswordSalt', 128) &&
+        isValidOptionalBool(data, 'privateModeEnabled') &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEmployee(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 30 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        data.roleTitle is string && data.roleTitle.size() >= 1 && data.roleTitle.size() <= 80 &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 60 &&
+        data.active is bool &&
+        isValidOptionalString(data, 'email', 120) &&
+        isValidOptionalString(data, 'phone', 40) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGoalStatus(status) {
+      return status is string && status in ['ACTIVA', 'COMPLETADA', 'PAUSADA'];
+    }
+
+    function isValidGoal(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 60 &&
+        data.targetValue is number && data.targetValue > 0 && data.targetValue <= 1000000000 &&
+        data.currentValue is number && data.currentValue >= 0 && data.currentValue <= 1000000000 &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
+        isValidGoalStatus(data.status) &&
+        isValidOptionalString(data, 'dueDate', 30) &&
+        isValidOptionalString(data, 'notes', 500) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFolioStatus(status) {
+      return status is string && status in ['PENDIENTE', 'EN_REVISION', 'APROBADO', 'RECHAZADO'];
+    }
+
+    function isValidFolio(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.folioNumber is string && data.folioNumber.size() >= 2 && data.folioNumber.size() <= 40 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 1000000000 &&
+        isValidFolioStatus(data.status) &&
+        isValidOptionalString(data, 'assignedTo', 100) &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        isValidOptionalString(data, 'photoBase64', 120000) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAccessRole(role) {
+      return role is string && role in ['SUPER_ADMIN', 'ADMIN', 'SUPERVISOR', 'OPERADOR'];
+    }
+
+    function isValidDirectoryUser(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        isValidAccessRole(data.accessRole) &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 60 &&
+        data.active is bool &&
+        isValidOptionalString(data, 'username', 60) &&
+        isValidOptionalString(data, 'passwordHash', 256) &&
+        isValidOptionalString(data, 'passwordSalt', 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- User-Scoped Workspace Collections ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'email', 'companyName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'companyName', 'superAdminName', 'superAdminEmail', 'superAdminPasswordHash', 'superAdminPasswordSalt', 'privateModeEnabled', 'createdAt', 'updatedAt']) &&
+        isValidWorkspaceProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidWorkspaceProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'companyName', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['superAdminName', 'superAdminEmail', 'superAdminPasswordHash', 'superAdminPasswordSalt', 'privateModeEnabled', 'updatedAt'])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Employees
+      match /employees/{employeeId} {
+        allow get: if isOwner(userId) && isValidId(employeeId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(employeeId) &&
+          incoming().keys().hasAll(['userId', 'code', 'fullName', 'roleTitle', 'department', 'active', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'code', 'fullName', 'roleTitle', 'department', 'email', 'phone', 'active', 'createdAt', 'updatedAt']) &&
+          isValidEmployee(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(employeeId) &&
+          isValidEmployee(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['code', 'fullName', 'roleTitle', 'department', 'email', 'phone', 'active', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(employeeId);
+      }
+
+      // Goals / KPIs
+      match /goals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(goalId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(goalId) &&
+          incoming().keys().hasAll(['userId', 'title', 'department', 'targetValue', 'currentValue', 'unit', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'department', 'targetValue', 'currentValue', 'unit', 'dueDate', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+          isValidGoal(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(goalId) &&
+          isValidGoal(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'department', 'targetValue', 'currentValue', 'unit', 'dueDate', 'status', 'notes', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentValue', 'status', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(goalId);
+      }
+
+      // Operational Folios
+      match /folios/{folioId} {
+        allow get: if isOwner(userId) && isValidId(folioId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(folioId) &&
+          incoming().keys().hasAll(['userId', 'folioNumber', 'title', 'category', 'amount', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'folioNumber', 'title', 'category', 'assignedTo', 'amount', 'status', 'notes', 'photoBase64', 'createdAt', 'updatedAt']) &&
+          isValidFolio(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(folioId) &&
+          isValidFolio(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().folioNumber == existing().folioNumber &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'assignedTo', 'amount', 'status', 'notes', 'photoBase64', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(folioId);
+      }
+
+      // Internal Directory Users (authorized staff managed by Super Admin)
+      match /directoryUsers/{directoryUserId} {
+        allow get: if isOwner(userId) && isValidId(directoryUserId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(directoryUserId) &&
+          incoming().keys().hasAll(['userId', 'fullName', 'email', 'accessRole', 'department', 'active', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'fullName', 'username', 'email', 'accessRole', 'department', 'passwordHash', 'passwordSalt', 'active', 'createdAt', 'updatedAt']) &&
+          isValidDirectoryUser(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(directoryUserId) &&
+          isValidDirectoryUser(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'email', 'accessRole', 'department', 'passwordHash', 'passwordSalt', 'active', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(directoryUserId);
+      }
+    }
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "entities": {
+    "WorkspaceProfile": {
+      "title": "WorkspaceProfile",
+      "description": "Perfil del espacio privado de Grupo Evasoft y credenciales cifradas (hash+salt) del Súper Administrador.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID del propietario autenticado con Google." },
+        "displayName": { "type": "string", "description": "Nombre visible del propietario de Google." },
+        "email": { "type": "string", "description": "Correo electrónico de Google." },
+        "companyName": { "type": "string", "description": "Nombre de la organización (Grupo Evasoft)." },
+        "superAdminName": { "type": "string", "description": "Nombre del Súper Administrador privado (opcional)." },
+        "superAdminEmail": { "type": "string", "description": "Correo o usuario de acceso del Súper Administrador (opcional)." },
+        "superAdminPasswordHash": { "type": "string", "description": "Hash PBKDF2/SHA-256 de la contraseña del Súper Administrador (nunca texto plano)." },
+        "superAdminPasswordSalt": { "type": "string", "description": "Salt aleatorio hexadecimal para el hash de contraseña." },
+        "privateModeEnabled": { "type": "boolean", "description": "Indica si el acceso privado por plantilla está activo." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "displayName", "email", "companyName", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Empleado registrado en el directorio operativo de Grupo Evasoft.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID del propietario autenticado." },
+        "code": { "type": "string", "description": "Clave o número de empleado." },
+        "fullName": { "type": "string", "description": "Nombre completo del empleado." },
+        "roleTitle": { "type": "string", "description": "Puesto operativo o administrativo." },
+        "department": { "type": "string", "description": "Área o departamento." },
+        "email": { "type": "string", "description": "Correo electrónico opcional." },
+        "phone": { "type": "string", "description": "Teléfono opcional." },
+        "active": { "type": "boolean", "description": "Indica si el empleado está activo." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "code", "fullName", "roleTitle", "department", "active", "createdAt", "updatedAt"]
+    },
+    "Goal": {
+      "title": "Goal",
+      "description": "Meta o KPI operativo con progreso medible.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID del propietario autenticado." },
+        "title": { "type": "string", "description": "Título de la meta o KPI." },
+        "department": { "type": "string", "description": "Departamento responsable." },
+        "targetValue": { "type": "number", "description": "Valor objetivo positivo." },
+        "currentValue": { "type": "number", "description": "Valor actual alcanzado." },
+        "unit": { "type": "string", "description": "Unidad de medida (%, MXN, Servicios, etc.)." },
+        "dueDate": { "type": "string", "description": "Fecha objetivo opcional (texto ISO o legible)." },
+        "status": { "type": "string", "enum": ["ACTIVA", "COMPLETADA", "PAUSADA"], "description": "Estado de la meta." },
+        "notes": { "type": "string", "description": "Notas adicionales opcionales." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "title", "department", "targetValue", "currentValue", "unit", "status", "createdAt", "updatedAt"]
+    },
+    "Folio": {
+      "title": "Folio",
+      "description": "Folio operativo o administrativo con soporte de evidencia fotográfica comprimida.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID del propietario autenticado." },
+        "folioNumber": { "type": "string", "description": "Identificador único de folio (ej. EV-2026-0001)." },
+        "title": { "type": "string", "description": "Concepto o descripción breve." },
+        "category": { "type": "string", "description": "Categoría operativa." },
+        "assignedTo": { "type": "string", "description": "Empleado asignado opcional." },
+        "amount": { "type": "number", "description": "Monto asociado en MXN (>= 0)." },
+        "status": { "type": "string", "enum": ["PENDIENTE", "EN_REVISION", "APROBADO", "RECHAZADO"], "description": "Estado del folio." },
+        "notes": { "type": "string", "description": "Observaciones opcionales." },
+        "photoBase64": { "type": "string", "description": "Evidencia fotográfica comprimida en JPEG Base64 opcional." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "folioNumber", "title", "category", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "DirectoryUser": {
+      "title": "DirectoryUser",
+      "description": "Usuario autorizado de la plantilla interna generado exclusivamente por el Súper Administrador.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID del propietario autenticado." },
+        "fullName": { "type": "string", "description": "Nombre completo del usuario." },
+        "username": { "type": "string", "description": "Nombre de usuario corto opcional para acceso interno." },
+        "email": { "type": "string", "description": "Correo del usuario." },
+        "accessRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "SUPERVISOR", "OPERADOR"], "description": "Rol operativo interno." },
+        "department": { "type": "string", "description": "Departamento asignado." },
+        "passwordHash": { "type": "string", "description": "Hash cifrado PBKDF2/SHA-256 de la contraseña asignada (nunca texto plano)." },
+        "passwordSalt": { "type": "string", "description": "Salt aleatorio hexadecimal." },
+        "active": { "type": "boolean", "description": "Estado de acceso en el directorio." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "fullName", "email", "accessRole", "department", "active", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/WorkspaceProfile" },
+      "description": "Perfil del espacio de trabajo de Grupo Evasoft del usuario autenticado."
+    },
+    "/users/{userId}/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Empleados registrados en el espacio del usuario."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/Goal" },
+      "description": "Metas y KPIs operativos del usuario."
+    },
+    "/users/{userId}/folios/{folioId}": {
+      "schema": { "$ref": "#/entities/Folio" },
+      "description": "Folios operativos con evidencia fotográfica comprimida del usuario."
+    },
+    "/users/{userId}/directoryUsers/{directoryUserId}": {
+      "schema": { "$ref": "#/entities/DirectoryUser" },
+      "description": "Usuarios autorizados de la plantilla con credenciales cifradas gestionados por el Súper Administrador."
+    }
+  }
+}

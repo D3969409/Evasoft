@@ -3,12 +3,16 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -23,13 +27,47 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 private const val AUTH_TAG = "Auth"
+
+data class AuthDiagnosticError(
+    val message: String,
+    val sha1Fingerprint: String? = null,
+    val detail: String? = null
+)
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Suppress("DEPRECATION")
+fun getAppSigningSha1(context: Context): String? {
+    return try {
+        val pm = context.packageManager
+        val pkgName = context.packageName
+        val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo ?: return null
+            val sigs = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+            sigs.firstOrNull()?.toByteArray()
+        } else {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return null
+
+        val md = MessageDigest.getInstance("SHA-1")
+        md.digest(certBytes).joinToString(":") { "%02X".format(it) }
+    } catch (e: Exception) {
+        Log.w(AUTH_TAG, "Unable to read APK SHA-1: ${e.message}")
+        null
+    }
 }
 
 fun attemptAutoSignIn(
@@ -84,18 +122,23 @@ fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
     onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
+    onAuthError: (AuthDiagnosticError) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
     val activity = context.findActivity() ?: run {
-        onAuthError("No se encontró el contexto de Activity para iniciar sesión.")
+        onAuthError(AuthDiagnosticError("No se encontró el contexto de Activity para iniciar sesión."))
         return
     }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
-        onAuthError("Falta la configuración de Firebase (google-services.json / default_web_client_id).")
+        onAuthError(
+            AuthDiagnosticError(
+                message = "Falta la configuración de Firebase (google-services.json / default_web_client_id).",
+                sha1Fingerprint = getAppSigningSha1(context)
+            )
+        )
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -111,24 +154,83 @@ fun onGoogleSignInClicked(
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Tipo de credencial inesperado.")
+                onAuthError(
+                    AuthDiagnosticError(
+                        message = "Tipo de credencial inesperado.",
+                        detail = credential.javaClass.simpleName
+                    )
+                )
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In cancelled: ${e.message}", e)
-            onAuthCancelled()
+            val raw = e.message.orEmpty()
+            Log.w(AUTH_TAG, "Google Sign-In cancelled: $raw", e)
+            val looksLikeConfigError = raw.contains("28444") ||
+                raw.contains("DEVELOPER", ignoreCase = true) ||
+                raw.contains("console", ignoreCase = true) ||
+                raw.contains("10:", ignoreCase = true) ||
+                raw.contains("reauth", ignoreCase = true)
+            if (looksLikeConfigError) {
+                onAuthError(
+                    AuthDiagnosticError(
+                        message = "Google rechazó la firma (SHA-1) de este APK. Registra esta huella en Firebase Console:",
+                        sha1Fingerprint = getAppSigningSha1(context),
+                        detail = raw.ifBlank { e.javaClass.simpleName }
+                    )
+                )
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            val raw = e.localizedMessage.orEmpty()
+        } catch (e: NoCredentialException) {
+            Log.e(AUTH_TAG, "No credential available", e)
+            onAuthError(
+                AuthDiagnosticError(
+                    message = "No se encontró una cuenta de Google disponible o la firma SHA-1 de este APK no coincide con Firebase.",
+                    sha1Fingerprint = getAppSigningSha1(context),
+                    detail = e.message ?: e.javaClass.simpleName
+                )
+            )
+        } catch (e: GetCredentialException) {
+            val raw = e.message.orEmpty()
+            Log.e(AUTH_TAG, "GetCredentialException: ${e.type} - $raw", e)
+            val isSha1OrConfig = raw.contains("28444") ||
+                raw.contains("10", ignoreCase = true) ||
+                raw.contains("DEVELOPER", ignoreCase = true) ||
+                raw.contains("console", ignoreCase = true) ||
+                raw.contains("reauth", ignoreCase = true)
             val friendly = when {
-                raw.contains("10") || raw.contains("DEVELOPER_ERROR", ignoreCase = true) ->
-                    "Error de firma SHA-1 en Google Sign-In. Verifica que el APK se haya firmado con debug.keystore.base64 registrado en Firebase."
+                isSha1OrConfig ->
+                    "Google rechazó la firma (SHA-1) de este APK. Registra esta huella en Firebase Console (Configuración del proyecto → Android):"
                 raw.contains("network", ignoreCase = true) ->
                     "Sin conexión a internet. Verifica tu red e intenta de nuevo."
-                else -> raw.ifBlank { "No se pudo iniciar sesión con Google." }
+                else ->
+                    "No se pudo completar el inicio de sesión con Google."
             }
-            onAuthError(friendly)
+            onAuthError(
+                AuthDiagnosticError(
+                    message = friendly,
+                    sha1Fingerprint = getAppSigningSha1(context),
+                    detail = "${e.type}: ${raw.ifBlank { e.javaClass.simpleName }}"
+                )
+            )
+        } catch (e: Exception) {
+            val raw = e.localizedMessage.orEmpty()
+            Log.e(AUTH_TAG, "Google Sign-In failed", e)
+            onAuthError(
+                AuthDiagnosticError(
+                    message = when {
+                        raw.contains("network", ignoreCase = true) ->
+                            "Sin conexión a internet. Verifica tu red e intenta de nuevo."
+                        raw.contains("DEVELOPER", ignoreCase = true) || raw.contains("28444") || raw.contains("SHA", ignoreCase = true) ->
+                            "Error de firma SHA-1 en Firebase. Registra esta huella en Firebase Console:"
+                        else ->
+                            raw.ifBlank { "No se pudo iniciar sesión con Google." }
+                    },
+                    sha1Fingerprint = getAppSigningSha1(context),
+                    detail = "${e.javaClass.simpleName}: ${raw.take(180)}"
+                )
+            )
         }
     }
 }

@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -27,6 +32,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.auth.AuthDiagnosticError
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.SUPER_ADMIN_EMAIL
@@ -60,7 +67,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var isSigningIn by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var authError by remember { mutableStateOf<AuthDiagnosticError?>(null) }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -163,25 +170,59 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    if (errorMessage != null) {
+                    authError?.let { err ->
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.errorContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = errorMessage!!,
+                            Column(
                                 modifier = Modifier.padding(12.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = err.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                if (!err.sha1Fingerprint.isNullOrBlank()) {
+                                    Text(
+                                        text = "SHA-1 de este APK:\n${err.sha1Fingerprint}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("SHA-1", err.sha1Fingerprint))
+                                            Toast.makeText(context, "SHA-1 copiado", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copiar SHA-1",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Copiar SHA-1")
+                                    }
+                                }
+                                if (!err.detail.isNullOrBlank()) {
+                                    Text(
+                                        text = "Detalle: ${err.detail}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
+                                    )
+                                }
+                            }
                         }
                     }
 
                     Button(
                         onClick = {
                             if (!isSigningIn) {
-                                errorMessage = null
+                                authError = null
                                 isSigningIn = true
                                 onGoogleSignInClicked(
                                     context = context,
@@ -190,9 +231,9 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                                         isSigningIn = false
                                         onAuthSuccess()
                                     },
-                                    onAuthError = { msg ->
+                                    onAuthError = { err ->
                                         isSigningIn = false
-                                        errorMessage = msg
+                                        authError = err
                                     },
                                     onAuthCancelled = {
                                         isSigningIn = false

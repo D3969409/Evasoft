@@ -13,18 +13,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -55,6 +51,7 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
+import com.example.data.SUPER_ADMIN_EMAIL
 
 @Composable
 fun AuthScreen(onAuthSuccess: () -> Unit) {
@@ -62,7 +59,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var isLoading by remember { mutableStateOf(false) }
+    var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -85,22 +82,21 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 520.dp)
+                .widthIn(max = 460.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Hero card
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(220.dp)
-                    .clip(MaterialTheme.shapes.extraLarge)
+                    .height(210.dp)
+                    .clip(MaterialTheme.shapes.large)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_auth_hero),
-                    contentDescription = "Grupo Evasoft portada",
+                    contentDescription = "Grupo Evasoft",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
@@ -110,47 +106,42 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color(0xFF071B30).copy(alpha = 0.25f),
-                                    Color(0xFF071B30).copy(alpha = 0.85f)
+                                    Color(0xFF071A2F).copy(alpha = 0.25f),
+                                    Color(0xFF071A2F).copy(alpha = 0.88f)
                                 )
                             )
                         )
                 )
-                Column(
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_evasoft_mark),
-                            contentDescription = "Logotipo Grupo Evasoft",
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp)),
-                            contentScale = ContentScale.Crop
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_evasoft_mark),
+                        contentDescription = "Logo Grupo Evasoft",
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(14.dp)),
+                        contentScale = ContentScale.Crop
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = Color.White
                         )
-                        Column {
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = Color.White
-                            )
-                            Text(
-                                text = stringResource(R.string.app_tagline),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFFCCFBF1)
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.app_tagline),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFCCFBF1)
+                        )
                     }
                 }
             }
 
-            // Welcome + Sign In card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.large,
@@ -158,7 +149,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier.padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
@@ -167,33 +158,16 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = stringResource(R.string.auth_subtitle),
+                        text = "Solo el Súper Administrador ($SUPER_ADMIN_EMAIL) y los empleados cuyo correo esté registrado previamente en la base de datos pueden acceder.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    AuthFeatureRow(
-                        icon = Icons.Rounded.CloudDone,
-                        title = "Sincronización en tiempo real",
-                        subtitle = "Folios, metas, empleados y usuarios al instante en Firestore."
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Rounded.PictureAsPdf,
-                        title = "Reportes CSV y PDF nativos",
-                        subtitle = "Exportación directa a Descargas/GrupoEvasoft sin permisos extra."
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Rounded.VerifiedUser,
-                        title = "Evidencia con compresión automática",
-                        subtitle = "Adjunta fotografías optimizadas en cada folio operativo."
                     )
 
                     if (errorMessage != null) {
                         Surface(
                             shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.errorContainer
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = errorMessage!!,
@@ -204,42 +178,39 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-
                     Button(
                         onClick = {
-                            errorMessage = null
-                            isLoading = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isLoading = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { msg ->
-                                    isLoading = false
-                                    errorMessage = msg
-                                },
-                                scope = scope,
-                                onAuthCancelled = {
-                                    isLoading = false
-                                }
-                            )
+                            if (!isSigningIn) {
+                                errorMessage = null
+                                isSigningIn = true
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = {
+                                        isSigningIn = false
+                                        onAuthSuccess()
+                                    },
+                                    onAuthError = { msg ->
+                                        isSigningIn = false
+                                        errorMessage = msg
+                                    },
+                                    onAuthCancelled = {
+                                        isSigningIn = false
+                                    },
+                                    scope = scope
+                                )
+                            }
                         },
-                        enabled = !isLoading,
+                        enabled = !isSigningIn,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
+                            .height(52.dp)
                             .testTag("google_sign_in_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
-                        )
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        if (isLoading) {
+                        if (isSigningIn) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(20.dp),
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 strokeWidth = 2.dp
                             )
@@ -249,73 +220,36 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                                 contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
-                            Spacer(modifier = Modifier.size(10.dp))
-                            Text(
-                                text = stringResource(R.string.auth_google_button),
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.auth_google_button))
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.auth_security_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun AuthFeatureRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Acceso protegido por Google Sign-In y reglas de seguridad en Firebase Firestore.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     }
 }

@@ -19,12 +19,9 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material.icons.rounded.TableChart
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -33,27 +30,21 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.ActiveStaffSession
+import com.example.data.ActiveMemberSession
 import com.example.data.DirectoryUser
 import com.example.data.Employee
 import com.example.data.Folio
 import com.example.data.Goal
+import com.example.data.SUPER_ADMIN_EMAIL
 import com.example.data.UiState
 import com.example.ui.components.StatusBadge
 import com.example.util.ExportResult
@@ -61,8 +52,7 @@ import com.example.util.ReportExporter
 
 @Composable
 fun CloudScreen(
-    activeSession: ActiveStaffSession,
-    googleEmail: String,
+    activeSession: ActiveMemberSession,
     employeesState: UiState<List<Employee>>,
     goalsState: UiState<List<Goal>>,
     foliosState: UiState<List<Folio>>,
@@ -70,8 +60,6 @@ fun CloudScreen(
     lastExport: ExportResult?,
     isBusy: Boolean,
     onSeedInitialData: () -> Unit,
-    onUpdateSuperAdminPassword: (String) -> Unit,
-    onSwitchStaffUser: () -> Unit,
     onExportCsv: () -> Unit,
     onExportPdf: () -> Unit,
     onSignOut: () -> Unit,
@@ -84,8 +72,6 @@ fun CloudScreen(
     val goalCount = (goalsState as? UiState.Success)?.data?.size ?: 0
     val folioCount = (foliosState as? UiState.Success)?.data?.size ?: 0
     val userCount = (directoryUsersState as? UiState.Success)?.data?.size ?: 0
-
-    var showChangePasswordDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -115,10 +101,10 @@ fun CloudScreen(
                             )
                             Column {
                                 Text("Nube (Tiempo Real)", style = MaterialTheme.typography.titleLarge)
-                                Text("Firebase Firestore Enterprise", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Firebase Firestore • Acceso por lista blanca", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        StatusBadge("Conectado", MaterialTheme.colorScheme.secondary)
+                        StatusBadge("En línea", MaterialTheme.colorScheme.secondary)
                     }
 
                     Surface(
@@ -127,8 +113,11 @@ fun CloudScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Súper Administrador autorizado", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(SUPER_ADMIN_EMAIL, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text("Base de datos activa", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(dbId, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(dbId, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
 
@@ -136,7 +125,7 @@ fun CloudScreen(
                         CountPill("Folios", folioCount)
                         CountPill("Metas", goalCount)
                         CountPill("Empleados", empCount)
-                        CountPill("Usuarios", userCount)
+                        CountPill("Accesos", userCount)
                     }
 
                     if (activeSession.isSuperAdmin) {
@@ -151,7 +140,7 @@ fun CloudScreen(
                         ) {
                             Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Subir datos iniciales ahora")
+                            Text("Cargar datos iniciales ahora")
                         }
                     }
                 }
@@ -169,7 +158,7 @@ fun CloudScreen(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Exportación de reportes", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        text = "Guarda reportes completos de folios, metas, empleados y usuarios directamente en Descargas/GrupoEvasoft.",
+                        text = "Guarda reportes completos de folios, metas, empleados y accesos directamente en Descargas/GrupoEvasoft.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -239,7 +228,7 @@ fun CloudScreen(
             }
         }
 
-        // Active Staff Session & Super Admin controls
+        // Active Google Session
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -271,46 +260,6 @@ fun CloudScreen(
                         )
                     }
 
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Cuenta de nube vinculada: $googleEmail",
-                            modifier = Modifier.padding(10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    FilledTonalButton(
-                        onClick = onSwitchStaffUser,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("cloud_switch_user_button"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Rounded.SwitchAccount, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Cambiar usuario de plantilla")
-                    }
-
-                    if (activeSession.isSuperAdmin) {
-                        OutlinedButton(
-                            onClick = { showChangePasswordDialog = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("cloud_change_admin_pw_button")
-                        ) {
-                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Cambiar contraseña Súper Admin")
-                        }
-                    }
-
                     OutlinedButton(
                         onClick = onSignOut,
                         modifier = Modifier
@@ -326,52 +275,6 @@ fun CloudScreen(
                 }
             }
         }
-    }
-
-    if (showChangePasswordDialog) {
-        var newPassword by remember { mutableStateOf("") }
-        var confirmPassword by remember { mutableStateOf("") }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showChangePasswordDialog = false },
-            title = { Text("Nueva contraseña Súper Admin") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = newPassword,
-                        onValueChange = { newPassword = it },
-                        label = { Text("Nueva contraseña (mín. 8)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = confirmPassword,
-                        onValueChange = { confirmPassword = it },
-                        label = { Text("Confirmar contraseña") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
-                    )
-                    if (err != null) Text(err!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        when {
-                            newPassword.length < 8 -> err = "Mínimo 8 caracteres."
-                            newPassword != confirmPassword -> err = "No coinciden."
-                            else -> {
-                                onUpdateSuperAdminPassword(newPassword)
-                                showChangePasswordDialog = false
-                            }
-                        }
-                    }
-                ) { Text("Actualizar") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showChangePasswordDialog = false }) { Text("Cancelar") }
-            }
-        )
     }
 }
 

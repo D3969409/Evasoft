@@ -1,175 +1,262 @@
 package com.example.data
 
-import android.content.Context
-import com.example.R
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.snapshots
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import java.util.Calendar
+import java.util.UUID
 
 class EvasoftRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
 ) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    private val workspaceRef get() = db.collection("workspaces").document(WORKSPACE_DOC_ID)
+    private val allowedEmailsCol get() = workspaceRef.collection("allowedEmails")
+    private val employeesCol get() = workspaceRef.collection("employees")
+    private val goalsCol get() = workspaceRef.collection("goals")
+    private val foliosCol get() = workspaceRef.collection("folios")
+    private val directoryUsersCol get() = workspaceRef.collection("directoryUsers")
 
-    private fun requireUserId(): String =
-        auth.currentUser?.uid
-            ?: throw IllegalStateException("Debes iniciar sesión con Google para acceder a Firestore.")
+    private val emailRegex = Regex("^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$")
 
-    private fun userDoc(uid: String) = db.collection("users").document(uid)
+    private fun requireUid(): String =
+        auth.currentUser?.uid ?: throw IllegalStateException("Inicia sesión con Google primero.")
 
-    private fun employeesCol(uid: String) = userDoc(uid).collection("employees")
-    private fun goalsCol(uid: String) = userDoc(uid).collection("goals")
-    private fun foliosCol(uid: String) = userDoc(uid).collection("folios")
-    private fun directoryUsersCol(uid: String) = userDoc(uid).collection("directoryUsers")
-
-    private fun <T> Flow<T>.logFirestoreErrors(
-        uid: String,
-        operationType: OperationType,
-        path: String
-    ): Flow<T> = catch { error ->
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-            handleFirestoreError(exceptionToLog, operationType, path)
-        }
-        throw error
+    private fun normalizeEmail(raw: String?): String? {
+        val clean = raw?.trim()?.lowercase().orEmpty()
+        return clean.takeIf { it.length in 3..120 && emailRegex.matches(it) }
     }
 
-    // --- Workspace Profile ---
-    suspend fun ensureWorkspaceProfile(
-        displayName: String,
-        email: String
-    ): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(
-            IllegalStateException("Usuario no autenticado.")
-        )
-        val path = "users/$uid"
-        return try {
-            val docRef = userDoc(uid)
-            val snap = docRef.get().await()
-            val cleanName = displayName.trim().ifBlank { "Administrador Evasoft" }.take(80)
-            val cleanEmail = email.trim().ifBlank { "admin@grupoevasoft.mx" }.take(120)
-            if (!snap.exists()) {
-                val payload = mapOf(
-                    "userId" to uid,
-                    "displayName" to cleanName,
-                    "email" to cleanEmail,
-                    "companyName" to "Grupo Evasoft",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+    // --- Access Verification (Super Admin OR Active Employee Allowlist) ---
+    suspend fun verifyCurrentUserAccess(): AccessCheckState {
+        val user = auth.currentUser
+            ?: return AccessCheckState.Denied("", "Inicia sesión con Google para continuar.")
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        if (email.isEmpty()) {
+            return AccessCheckState.Denied("", "No se pudo verificar el correo de tu cuenta de Google.")
+        }
+        if (!user.isEmailVerified) {
+            return AccessCheckState.Denied(
+                email,
+                "Tu correo de Google debe estar verificado para ingresar."
+            )
+        }
+
+        if (email == SUPER_ADMIN_EMAIL) {
+            // Ensure workspace metadata exists (ignore error if offline)
+            ensureWorkspaceMeta()
+            return AccessCheckState.Authorized(
+                ActiveMemberSession(
+                    uid = user.uid,
+                    displayName = user.displayName?.ifBlank { "Súper Administrador" } ?: "Súper Administrador",
+                    email = email,
+                    role = AccessRole.SUPER_ADMIN,
+                    isSuperAdmin = true
                 )
-                docRef.set(payload).await()
+            )
+        }
+
+        return try {
+            val path = allowedEmailsCol.document(email).path
+            val snap = allowedEmailsCol.document(email).get().await()
+            if (!snap.exists()) {
+                AccessCheckState.Denied(
+                    email,
+                    "Tu correo no está registrado en la base de datos de empleados de Grupo Evasoft. Pide al Súper Administrador ($SUPER_ADMIN_EMAIL) que agregue tu correo."
+                )
             } else {
-                docRef.update(
+                val active = snap.getBoolean("active") == true
+                if (!active) {
+                    AccessCheckState.Denied(
+                        email,
+                        "Tu acceso como empleado está suspendido temporalmente. Contacta al Súper Administrador."
+                    )
+                } else {
+                    val role = AccessRole.fromRaw(snap.getString("accessRole"))
+                    val name = snap.getString("fullName")?.ifBlank { user.displayName ?: email } ?: email
+                    AccessCheckState.Authorized(
+                        ActiveMemberSession(
+                            uid = user.uid,
+                            displayName = name,
+                            email = email,
+                            role = if (role == AccessRole.SUPER_ADMIN) AccessRole.ADMIN else role,
+                            isSuperAdmin = false
+                        )
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, allowedEmailsCol.document(email).path)
+            AccessCheckState.Denied(
+                email,
+                "No se pudo verificar tu acceso en la nube. Revisa tu conexión e intenta de nuevo."
+            )
+        }
+    }
+
+    private suspend fun ensureWorkspaceMeta() {
+        try {
+            val snap = workspaceRef.get().await()
+            if (!snap.exists()) {
+                val ts = FieldValue.serverTimestamp()
+                workspaceRef.set(
                     mapOf(
-                        "displayName" to cleanName,
-                        "email" to cleanEmail,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                        "companyName" to "Grupo Evasoft",
+                        "superAdminEmail" to SUPER_ADMIN_EMAIL,
+                        "createdAt" to ts,
+                        "updatedAt" to ts
                     )
                 ).await()
             }
-            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            handleFirestoreError(e, OperationType.WRITE, workspaceRef.path)
         }
     }
 
-    suspend fun configureSuperAdmin(
-        adminName: String,
-        adminEmail: String,
-        passwordHash: String,
-        passwordSalt: String
-    ): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(
-            IllegalStateException("Usuario no autenticado.")
-        )
-        val path = "users/$uid"
+    suspend fun autoSeedIfEmpty(): Result<Unit> {
         return try {
-            val cleanName = adminName.trim().take(100)
-            val cleanEmail = adminEmail.trim().lowercase().take(120)
-            require(cleanName.length >= 2) { "El nombre del Súper Administrador debe tener al menos 2 caracteres." }
-            require(cleanEmail.length >= 3) { "Ingresa un correo o usuario válido." }
-            require(passwordHash.isNotBlank() && passwordHash.length <= 256) { "Hash inválido." }
-            require(passwordSalt.isNotBlank() && passwordSalt.length <= 128) { "Salt inválido." }
-
-            userDoc(uid).update(
-                mapOf(
-                    "superAdminName" to cleanName,
-                    "superAdminEmail" to cleanEmail,
-                    "superAdminPasswordHash" to passwordHash,
-                    "superAdminPasswordSalt" to passwordSalt,
-                    "privateModeEnabled" to true,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
+            val empSnap = employeesCol.limit(1).get().await()
+            val goalSnap = goalsCol.limit(1).get().await()
+            val folioSnap = foliosCol.limit(1).get().await()
+            if (empSnap.isEmpty && goalSnap.isEmpty && folioSnap.isEmpty) {
+                seedInitialData()
+            } else {
+                Result.success(Unit)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.LIST, workspaceRef.path)
             Result.failure(e)
         }
     }
 
-    fun observeWorkspaceProfile(): Flow<WorkspaceProfile?> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid"
-        emitAll(
-            userDoc(uid)
-                .snapshots()
-                .map { snap ->
-                    if (snap.exists()) {
-                        snap.toObject(
-                            WorkspaceProfile::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    } else null
+    // --- Real-time Observers ---
+    fun observeEmployees(): Flow<List<Employee>> = callbackFlow {
+        val reg: ListenerRegistration = employeesCol
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, employeesCol.path)
+                    close(error)
+                    return@addSnapshotListener
                 }
-                .logFirestoreErrors(uid, OperationType.GET, path)
-        )
+                val list = snap?.documents?.mapNotNull { doc ->
+                    doc.toObject(Employee::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.orEmpty()
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
     }
 
-    // --- Employees ---
-    fun observeEmployees(): Flow<List<Employee>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/employees"
-        emitAll(
-            employeesCol(uid)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        Employee::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.fullName.lowercase() }
+    fun observeGoals(): Flow<List<Goal>> = callbackFlow {
+        val reg: ListenerRegistration = goalsCol
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, goalsCol.path)
+                    close(error)
+                    return@addSnapshotListener
                 }
-                .logFirestoreErrors(uid, OperationType.LIST, path)
-        )
+                val list = snap?.documents?.mapNotNull { doc ->
+                    doc.toObject(Goal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.orEmpty()
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
     }
 
+    fun observeFolios(): Flow<List<Folio>> = callbackFlow {
+        val reg: ListenerRegistration = foliosCol
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, foliosCol.path)
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents?.mapNotNull { doc ->
+                    doc.toObject(Folio::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.orEmpty()
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeDirectoryUsers(): Flow<List<DirectoryUser>> = callbackFlow {
+        val reg: ListenerRegistration = directoryUsersCol
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, directoryUsersCol.path)
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents?.mapNotNull { doc ->
+                    doc.toObject(DirectoryUser::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.orEmpty()
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    // --- Allowlist Synchronization Helper (Super Admin only) ---
+    private suspend fun syncAllowedEmail(
+        emailRaw: String?,
+        previousEmailRaw: String? = null,
+        fullName: String,
+        role: AccessRole,
+        active: Boolean,
+        employeeId: String? = null
+    ) {
+        val prevEmail = normalizeEmail(previousEmailRaw)
+        val newEmail = normalizeEmail(emailRaw)
+        val effectiveRole = if (role == AccessRole.SUPER_ADMIN) AccessRole.ADMIN.name else role.name
+
+        if (prevEmail != null && prevEmail != newEmail && prevEmail != SUPER_ADMIN_EMAIL) {
+            runCatching { allowedEmailsCol.document(prevEmail).delete().await() }
+        }
+        if (newEmail != null && newEmail != SUPER_ADMIN_EMAIL) {
+            val ref = allowedEmailsCol.document(newEmail)
+            val snap = ref.get().await()
+            val ts = FieldValue.serverTimestamp()
+            if (!snap.exists()) {
+                val payload = mutableMapOf<String, Any>(
+                    "email" to newEmail,
+                    "fullName" to fullName.trim().take(100),
+                    "accessRole" to effectiveRole,
+                    "active" to active,
+                    "createdAt" to ts,
+                    "updatedAt" to ts
+                )
+                if (!employeeId.isNullOrBlank()) payload["employeeId"] = employeeId
+                ref.set(payload).await()
+            } else {
+                val updates = mutableMapOf<String, Any>(
+                    "fullName" to fullName.trim().take(100),
+                    "accessRole" to effectiveRole,
+                    "active" to active,
+                    "updatedAt" to ts
+                )
+                updates["employeeId"] = employeeId?.takeIf { it.isNotBlank() } ?: FieldValue.delete()
+                ref.update(updates).await()
+            }
+        }
+    }
+
+    // --- Employees (Super Admin only; syncs allowedEmails automatically!) ---
     suspend fun saveEmployee(
         existingId: String?,
         code: String,
@@ -180,119 +267,116 @@ class EvasoftRepository(
         phone: String?,
         active: Boolean
     ): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/employees"
+        var path = employeesCol.path
         return try {
-            val uid = requireUserId()
-            val cleanCode = code.trim().take(30)
+            val uid = requireUid()
+            val cleanCode = code.trim().uppercase().take(30)
             val cleanName = fullName.trim().take(100)
             val cleanRole = roleTitle.trim().take(80)
             val cleanDept = department.trim().take(60)
-            require(cleanCode.isNotEmpty()) { "La clave de empleado es obligatoria." }
-            require(cleanName.length >= 2) { "El nombre debe tener al menos 2 caracteres." }
-            require(cleanRole.isNotEmpty()) { "El puesto es obligatorio." }
-            require(cleanDept.isNotEmpty()) { "El área es obligatoria." }
-
-            val cleanEmail = email?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
+            val cleanEmail = email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.take(120)
             val cleanPhone = phone?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
+            require(cleanCode.isNotEmpty() && cleanName.length >= 2 && cleanRole.isNotEmpty() && cleanDept.isNotEmpty()) {
+                "Completa los campos obligatorios del empleado."
+            }
+            if (cleanEmail != null) {
+                require(emailRegex.matches(cleanEmail)) {
+                    "Ingresa un correo de Google válido para autorizar el acceso."
+                }
+            }
 
-            if (existingId.isNullOrBlank()) {
-                val docRef = employeesCol(uid).document()
-                path = docRef.path
-                val payload = mapOf(
-                    "userId" to uid,
+            val ts = FieldValue.serverTimestamp()
+            val targetId = existingId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val docRef = employeesCol.document(targetId)
+            path = docRef.path
+
+            val previousEmail: String? = if (existingId.isNullOrBlank()) {
+                val payload = mutableMapOf<String, Any>(
                     "code" to cleanCode,
                     "fullName" to cleanName,
                     "roleTitle" to cleanRole,
                     "department" to cleanDept,
-                    "email" to cleanEmail,
-                    "phone" to cleanPhone,
                     "active" to active,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                    "createdBy" to uid,
+                    "createdAt" to ts,
+                    "updatedAt" to ts
+                )
+                if (cleanEmail != null) payload["email"] = cleanEmail
+                if (cleanPhone != null) payload["phone"] = cleanPhone
                 docRef.set(payload).await()
+                null
             } else {
-                val docRef = employeesCol(uid).document(existingId)
-                path = docRef.path
-                val updateMap = mapOf(
+                val prevSnap = docRef.get().await()
+                val prevMail = prevSnap.getString("email")
+                val updates = mutableMapOf<String, Any>(
                     "code" to cleanCode,
                     "fullName" to cleanName,
                     "roleTitle" to cleanRole,
                     "department" to cleanDept,
-                    "email" to cleanEmail,
-                    "phone" to cleanPhone,
                     "active" to active,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-                docRef.update(updateMap).await()
+                    "updatedAt" to ts
+                )
+                updates["email"] = cleanEmail ?: FieldValue.delete()
+                updates["phone"] = cleanPhone ?: FieldValue.delete()
+                docRef.update(updates).await()
+                prevMail
+            }
+
+            syncAllowedEmail(
+                emailRaw = cleanEmail,
+                previousEmailRaw = previousEmail,
+                fullName = cleanName,
+                role = AccessRole.OPERADOR,
+                active = active,
+                employeeId = targetId
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleEmployeeActive(employee: Employee, active: Boolean): Result<Unit> {
+        val docRef = employeesCol.document(employee.id)
+        return try {
+            docRef.update(mapOf("active" to active, "updatedAt" to FieldValue.serverTimestamp())).await()
+            val cleanEmail = normalizeEmail(employee.email)
+            if (cleanEmail != null && cleanEmail != SUPER_ADMIN_EMAIL) {
+                val allowRef = allowedEmailsCol.document(cleanEmail)
+                if (allowRef.get().await().exists()) {
+                    allowRef.update(mapOf("active" to active, "updatedAt" to FieldValue.serverTimestamp())).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(
-                e,
-                if (existingId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
-                path
-            )
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }
 
-    suspend fun toggleEmployeeActive(employeeId: String, active: Boolean): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/employees/$employeeId"
+    suspend fun deleteEmployee(employee: Employee): Result<Unit> {
+        val docRef = employeesCol.document(employee.id)
         return try {
-            val uid = requireUserId()
-            val docRef = employeesCol(uid).document(employeeId)
-            path = docRef.path
-            docRef.update(
-                mapOf(
-                    "active" to active,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteEmployee(employeeId: String): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/employees/$employeeId"
-        return try {
-            val uid = requireUserId()
-            val docRef = employeesCol(uid).document(employeeId)
-            path = docRef.path
             docRef.delete().await()
+            val cleanEmail = normalizeEmail(employee.email)
+            if (cleanEmail != null && cleanEmail != SUPER_ADMIN_EMAIL) {
+                runCatching { allowedEmailsCol.document(cleanEmail).delete().await() }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
             Result.failure(e)
         }
     }
 
-    // --- Goals ---
-    fun observeGoals(): Flow<List<Goal>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/goals"
-        emitAll(
-            goalsCol(uid)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        Goal::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.updatedAt?.seconds ?: 0L }
-                }
-                .logFirestoreErrors(uid, OperationType.LIST, path)
-        )
-    }
-
+    // --- Goals / KPIs ---
     suspend fun saveGoal(
         existingId: String?,
         title: String,
@@ -304,87 +388,68 @@ class EvasoftRepository(
         status: GoalStatus,
         notes: String?
     ): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/goals"
+        var path = goalsCol.path
         return try {
-            val uid = requireUserId()
+            val uid = requireUid()
             val cleanTitle = title.trim().take(120)
             val cleanDept = department.trim().take(60)
-            val cleanUnit = unit.trim().take(30)
-            require(cleanTitle.length >= 2) { "El título debe tener al menos 2 caracteres." }
-            require(cleanDept.isNotEmpty()) { "El área es obligatoria." }
-            require(targetValue > 0.0 && targetValue <= 1_000_000_000.0) { "La meta objetivo debe ser mayor a 0." }
-            require(currentValue >= 0.0 && currentValue <= 1_000_000_000.0) { "El avance no puede ser negativo." }
-            require(cleanUnit.isNotEmpty()) { "La unidad es obligatoria." }
-
-            val cleanDueDate = dueDate?.trim()?.takeIf { it.isNotEmpty() }?.take(30)
-            val cleanNotes = notes?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
-            val resolvedStatus = if (currentValue >= targetValue && status == GoalStatus.ACTIVA) {
-                GoalStatus.COMPLETADA
-            } else {
-                status
+            val cleanUnit = unit.trim().ifEmpty { "%" }.take(30)
+            require(cleanTitle.length >= 2 && cleanDept.isNotEmpty() && targetValue > 0.0 && currentValue >= 0.0) {
+                "Verifica los datos de la meta."
             }
+            val cleanDue = dueDate?.trim()?.takeIf { it.isNotEmpty() }?.take(30)
+            val cleanNotes = notes?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+            val ts = FieldValue.serverTimestamp()
 
             if (existingId.isNullOrBlank()) {
-                val docRef = goalsCol(uid).document()
+                val docRef = goalsCol.document(UUID.randomUUID().toString())
                 path = docRef.path
-                val payload = mapOf(
-                    "userId" to uid,
+                val payload = mutableMapOf<String, Any>(
                     "title" to cleanTitle,
                     "department" to cleanDept,
                     "targetValue" to targetValue,
                     "currentValue" to currentValue,
                     "unit" to cleanUnit,
-                    "dueDate" to cleanDueDate,
-                    "status" to resolvedStatus.name,
-                    "notes" to cleanNotes,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                    "status" to status.name,
+                    "createdBy" to uid,
+                    "createdAt" to ts,
+                    "updatedAt" to ts
+                )
+                if (cleanDue != null) payload["dueDate"] = cleanDue
+                if (cleanNotes != null) payload["notes"] = cleanNotes
                 docRef.set(payload).await()
             } else {
-                val docRef = goalsCol(uid).document(existingId)
+                val docRef = goalsCol.document(existingId)
                 path = docRef.path
-                val updateMap = mapOf(
+                val updates = mutableMapOf<String, Any>(
                     "title" to cleanTitle,
                     "department" to cleanDept,
                     "targetValue" to targetValue,
                     "currentValue" to currentValue,
                     "unit" to cleanUnit,
-                    "dueDate" to cleanDueDate,
-                    "status" to resolvedStatus.name,
-                    "notes" to cleanNotes,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-                docRef.update(updateMap).await()
+                    "status" to status.name,
+                    "updatedAt" to ts
+                )
+                updates["dueDate"] = cleanDue ?: FieldValue.delete()
+                updates["notes"] = cleanNotes ?: FieldValue.delete()
+                docRef.update(updates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(
-                e,
-                if (existingId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
-                path
-            )
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
 
-    suspend fun updateGoalProgress(
-        goalId: String,
-        newValue: Double,
-        newStatus: GoalStatus
-    ): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/goals/$goalId"
+    suspend fun updateGoalProgress(goalId: String, currentValue: Double, status: GoalStatus): Result<Unit> {
+        val docRef = goalsCol.document(goalId)
         return try {
-            val uid = requireUserId()
-            val clamped = newValue.coerceIn(0.0, 1_000_000_000.0)
-            val docRef = goalsCol(uid).document(goalId)
-            path = docRef.path
             docRef.update(
                 mapOf(
-                    "currentValue" to clamped,
-                    "status" to newStatus.name,
+                    "currentValue" to currentValue.coerceAtLeast(0.0),
+                    "status" to status.name,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -392,44 +457,25 @@ class EvasoftRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }
 
     suspend fun deleteGoal(goalId: String): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/goals/$goalId"
+        val docRef = goalsCol.document(goalId)
         return try {
-            val uid = requireUserId()
-            val docRef = goalsCol(uid).document(goalId)
-            path = docRef.path
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
             Result.failure(e)
         }
     }
 
-    // --- Folios ---
-    fun observeFolios(): Flow<List<Folio>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/folios"
-        emitAll(
-            foliosCol(uid)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        Folio::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.updatedAt?.seconds ?: 0L }
-                }
-                .logFirestoreErrors(uid, OperationType.LIST, path)
-        )
-    }
-
+    // --- Operational Folios ---
     suspend fun saveFolio(
         existingId: String?,
         folioNumber: String?,
@@ -441,247 +487,221 @@ class EvasoftRepository(
         notes: String?,
         photoBase64: String?
     ): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/folios"
+        var path = foliosCol.path
         return try {
-            val uid = requireUserId()
+            val uid = requireUid()
+            val year = Calendar.getInstance().get(Calendar.YEAR)
+            val cleanNumber = folioNumber?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }?.take(40)
+                ?: "EV-$year-${(1000..9999).random()}"
             val cleanTitle = title.trim().take(140)
-            val cleanCategory = category.trim().take(60)
-            require(cleanTitle.length >= 2) { "El concepto debe tener al menos 2 caracteres." }
-            require(cleanCategory.isNotEmpty()) { "La categoría es obligatoria." }
-            require(amount >= 0.0 && amount <= 1_000_000_000.0) { "El monto debe ser mayor o igual a 0." }
-            require((photoBase64?.length ?: 0) <= 120_000) { "La imagen comprimida excede el límite permitido." }
-
+            val cleanCat = category.trim().take(60)
+            require(cleanTitle.length >= 2 && cleanCat.isNotEmpty() && amount >= 0.0) {
+                "Verifica los campos obligatorios del folio."
+            }
+            val cleanPhoto = photoBase64?.takeIf { it.isNotBlank() }
+            require(cleanPhoto == null || cleanPhoto.length <= 120_000) {
+                "La foto comprimida excede el límite permitido."
+            }
             val cleanAssigned = assignedTo?.trim()?.takeIf { it.isNotEmpty() }?.take(100)
             val cleanNotes = notes?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
-            val cleanPhoto = photoBase64?.takeIf { it.isNotBlank() }
+            val ts = FieldValue.serverTimestamp()
 
             if (existingId.isNullOrBlank()) {
-                val docRef = foliosCol(uid).document()
+                val docRef = foliosCol.document(UUID.randomUUID().toString())
                 path = docRef.path
-                val year = Calendar.getInstance().get(Calendar.YEAR)
-                val suffix = (System.currentTimeMillis() % 10000).toString().padStart(4, '0')
-                val generatedNumber = folioNumber?.trim()?.takeIf { it.length >= 2 }
-                    ?.take(40) ?: "EV-$year-$suffix"
-
-                val payload = mapOf(
-                    "userId" to uid,
-                    "folioNumber" to generatedNumber,
+                val payload = mutableMapOf<String, Any>(
+                    "folioNumber" to cleanNumber,
                     "title" to cleanTitle,
-                    "category" to cleanCategory,
-                    "assignedTo" to cleanAssigned,
+                    "category" to cleanCat,
                     "amount" to amount,
                     "status" to status.name,
-                    "notes" to cleanNotes,
-                    "photoBase64" to cleanPhoto,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                    "createdBy" to uid,
+                    "createdAt" to ts,
+                    "updatedAt" to ts
+                )
+                if (cleanAssigned != null) payload["assignedTo"] = cleanAssigned
+                if (cleanNotes != null) payload["notes"] = cleanNotes
+                if (cleanPhoto != null) payload["photoBase64"] = cleanPhoto
                 docRef.set(payload).await()
             } else {
-                val docRef = foliosCol(uid).document(existingId)
+                val docRef = foliosCol.document(existingId)
                 path = docRef.path
-                val updateMap = mutableMapOf<String, Any>(
+                val updates = mutableMapOf<String, Any>(
                     "title" to cleanTitle,
-                    "category" to cleanCategory,
+                    "category" to cleanCat,
                     "amount" to amount,
                     "status" to status.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
+                    "updatedAt" to ts
                 )
-                if (cleanAssigned != null) updateMap["assignedTo"] = cleanAssigned
-                else updateMap["assignedTo"] = FieldValue.delete()
-                if (cleanNotes != null) updateMap["notes"] = cleanNotes
-                else updateMap["notes"] = FieldValue.delete()
-                if (cleanPhoto != null) updateMap["photoBase64"] = cleanPhoto
-                else updateMap["photoBase64"] = FieldValue.delete()
-                docRef.update(updateMap).await()
+                updates["assignedTo"] = cleanAssigned ?: FieldValue.delete()
+                updates["notes"] = cleanNotes ?: FieldValue.delete()
+                updates["photoBase64"] = cleanPhoto ?: FieldValue.delete()
+                docRef.update(updates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(
-                e,
-                if (existingId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
-                path
-            )
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
 
     suspend fun updateFolioStatus(folioId: String, status: FolioStatus): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/folios/$folioId"
+        val docRef = foliosCol.document(folioId)
         return try {
-            val uid = requireUserId()
-            val docRef = foliosCol(uid).document(folioId)
-            path = docRef.path
-            docRef.update(
-                mapOf(
-                    "status" to status.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            docRef.update(mapOf("status" to status.name, "updatedAt" to FieldValue.serverTimestamp())).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }
 
     suspend fun deleteFolio(folioId: String): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/folios/$folioId"
+        val docRef = foliosCol.document(folioId)
         return try {
-            val uid = requireUserId()
-            val docRef = foliosCol(uid).document(folioId)
-            path = docRef.path
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
             Result.failure(e)
         }
     }
 
-    // --- Directory Users ---
-    fun observeDirectoryUsers(): Flow<List<DirectoryUser>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/directoryUsers"
-        emitAll(
-            directoryUsersCol(uid)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        DirectoryUser::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.fullName.lowercase() }
-                }
-                .logFirestoreErrors(uid, OperationType.LIST, path)
-        )
-    }
-
+    // --- Directory Users (Super Admin only; syncs allowedEmails automatically!) ---
     suspend fun saveDirectoryUser(
         existingId: String?,
         fullName: String,
-        username: String?,
         email: String,
         accessRole: AccessRole,
         department: String,
-        active: Boolean,
-        passwordHash: String? = null,
-        passwordSalt: String? = null
+        active: Boolean
     ): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/directoryUsers"
+        var path = directoryUsersCol.path
         return try {
-            val uid = requireUserId()
+            val uid = requireUid()
             val cleanName = fullName.trim().take(100)
-            val cleanUsername = username?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.take(60)
             val cleanEmail = email.trim().lowercase().take(120)
             val cleanDept = department.trim().take(60)
-            require(cleanName.length >= 2) { "El nombre debe tener al menos 2 caracteres." }
-            require(cleanEmail.length >= 3 && cleanEmail.contains("@")) { "Ingresa un correo válido." }
-            require(cleanDept.isNotEmpty()) { "El área es obligatoria." }
-            require((passwordHash?.length ?: 0) <= 256) { "Hash de contraseña inválido." }
-            require((passwordSalt?.length ?: 0) <= 128) { "Salt inválido." }
+            require(cleanName.length >= 2 && emailRegex.matches(cleanEmail) && cleanDept.isNotEmpty()) {
+                "Ingresa nombre completo, correo de Google válido y área."
+            }
+            val effectiveRole = if (cleanEmail == SUPER_ADMIN_EMAIL) AccessRole.SUPER_ADMIN else {
+                if (accessRole == AccessRole.SUPER_ADMIN) AccessRole.ADMIN else accessRole
+            }
+            val ts = FieldValue.serverTimestamp()
+            val targetId = existingId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val docRef = directoryUsersCol.document(targetId)
+            path = docRef.path
 
-            if (existingId.isNullOrBlank()) {
-                val docRef = directoryUsersCol(uid).document()
-                path = docRef.path
-                val payload = mapOf(
-                    "userId" to uid,
-                    "fullName" to cleanName,
-                    "username" to cleanUsername,
-                    "email" to cleanEmail,
-                    "accessRole" to accessRole.name,
-                    "department" to cleanDept,
-                    "passwordHash" to passwordHash,
-                    "passwordSalt" to passwordSalt,
-                    "active" to active,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-                docRef.set(payload).await()
+            val prevEmail: String? = if (existingId.isNullOrBlank()) {
+                docRef.set(
+                    mapOf(
+                        "fullName" to cleanName,
+                        "email" to cleanEmail,
+                        "accessRole" to effectiveRole.name,
+                        "department" to cleanDept,
+                        "active" to if (cleanEmail == SUPER_ADMIN_EMAIL) true else active,
+                        "createdBy" to uid,
+                        "createdAt" to ts,
+                        "updatedAt" to ts
+                    )
+                ).await()
+                null
             } else {
-                val docRef = directoryUsersCol(uid).document(existingId)
-                path = docRef.path
-                val updateMap = mutableMapOf<String, Any>(
-                    "fullName" to cleanName,
-                    "email" to cleanEmail,
-                    "accessRole" to accessRole.name,
-                    "department" to cleanDept,
-                    "active" to active,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (cleanUsername != null) updateMap["username"] = cleanUsername
-                else updateMap["username"] = FieldValue.delete()
-                if (!passwordHash.isNullOrBlank() && !passwordSalt.isNullOrBlank()) {
-                    updateMap["passwordHash"] = passwordHash
-                    updateMap["passwordSalt"] = passwordSalt
+                val prev = docRef.get().await().getString("email")
+                docRef.update(
+                    mapOf(
+                        "fullName" to cleanName,
+                        "email" to cleanEmail,
+                        "accessRole" to effectiveRole.name,
+                        "department" to cleanDept,
+                        "active" to if (cleanEmail == SUPER_ADMIN_EMAIL) true else active,
+                        "updatedAt" to ts
+                    )
+                ).await()
+                prev
+            }
+
+            syncAllowedEmail(
+                emailRaw = cleanEmail,
+                previousEmailRaw = prevEmail,
+                fullName = cleanName,
+                role = effectiveRole,
+                active = active
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleDirectoryUserActive(user: DirectoryUser, active: Boolean): Result<Unit> {
+        val docRef = directoryUsersCol.document(user.id)
+        return try {
+            require(!user.isPrimaryAdmin) { "No se puede suspender al Súper Administrador." }
+            docRef.update(mapOf("active" to active, "updatedAt" to FieldValue.serverTimestamp())).await()
+            val cleanEmail = normalizeEmail(user.email)
+            if (cleanEmail != null && cleanEmail != SUPER_ADMIN_EMAIL) {
+                val allowRef = allowedEmailsCol.document(cleanEmail)
+                if (allowRef.get().await().exists()) {
+                    allowRef.update(mapOf("active" to active, "updatedAt" to FieldValue.serverTimestamp())).await()
                 }
-                docRef.update(updateMap).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(
-                e,
-                if (existingId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE,
-                path
-            )
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }
 
-    suspend fun toggleDirectoryUserActive(userIdDoc: String, active: Boolean): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/directoryUsers/$userIdDoc"
+    suspend fun deleteDirectoryUser(user: DirectoryUser): Result<Unit> {
+        val docRef = directoryUsersCol.document(user.id)
         return try {
-            val uid = requireUserId()
-            val docRef = directoryUsersCol(uid).document(userIdDoc)
-            path = docRef.path
-            docRef.update(
-                mapOf(
-                    "active" to active,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteDirectoryUser(userIdDoc: String): Result<Unit> {
-        var path = "users/${auth.currentUser?.uid ?: "unauth"}/directoryUsers/$userIdDoc"
-        return try {
-            val uid = requireUserId()
-            val docRef = directoryUsersCol(uid).document(userIdDoc)
-            path = docRef.path
+            require(!user.isPrimaryAdmin) { "No se puede eliminar al Súper Administrador." }
             docRef.delete().await()
+            val cleanEmail = normalizeEmail(user.email)
+            if (cleanEmail != null && cleanEmail != SUPER_ADMIN_EMAIL) {
+                runCatching { allowedEmailsCol.document(cleanEmail).delete().await() }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
             Result.failure(e)
         }
     }
 
-    // --- Seed initial sample dataset (triggered explicitly by user button) ---
-    suspend fun seedInitialData(adminName: String, adminEmail: String): Result<Unit> {
-        val uid = auth.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Inicia sesión primero."))
-        val path = "users/$uid (seedBatch)"
+    // --- Initial Dataset Seed (Super Admin only; runs automatically on first empty launch) ---
+    suspend fun seedInitialData(): Result<Unit> {
         return try {
+            val uid = requireUid()
             val batch = db.batch()
             val ts = FieldValue.serverTimestamp()
 
-            // Employees
+            // Workspace meta
+            batch.set(
+                workspaceRef,
+                mapOf(
+                    "companyName" to "Grupo Evasoft",
+                    "superAdminEmail" to SUPER_ADMIN_EMAIL,
+                    "createdAt" to ts,
+                    "updatedAt" to ts
+                )
+            )
+
+            // Sample employees
             val seedEmployees = listOf(
                 Triple("EMP-001", "Carlos Méndez Ruiz", Pair("Coordinador Operativo", "Operaciones")),
                 Triple("EMP-002", "Mariana Torres Vega", Pair("Contadora General", "Administración")),
@@ -689,25 +709,23 @@ class EvasoftRepository(
                 Triple("EMP-004", "Sofía Navarro León", Pair("Ejecutiva de Compras", "Compras"))
             )
             seedEmployees.forEachIndexed { idx, (code, name, roleDept) ->
-                val ref = employeesCol(uid).document("seed_emp_${idx + 1}")
                 batch.set(
-                    ref,
+                    employeesCol.document("seed_emp_${idx + 1}"),
                     mapOf(
-                        "userId" to uid,
                         "code" to code,
                         "fullName" to name,
                         "roleTitle" to roleDept.first,
                         "department" to roleDept.second,
-                        "email" to "${name.lowercase().substringBefore(" ")}@grupoevasoft.mx",
                         "phone" to "961${100 + idx}482${idx + 1}",
                         "active" to true,
+                        "createdBy" to uid,
                         "createdAt" to ts,
                         "updatedAt" to ts
                     )
                 )
             }
 
-            // Goals
+            // Sample goals
             val goalsData = listOf(
                 Triple("Reducción de tiempos de folio", 90.0, 68.0),
                 Triple("Cierre de auditoría Q4", 100.0, 82.0),
@@ -720,12 +738,10 @@ class EvasoftRepository(
                 "Meta trimestral superada por equipo técnico."
             )
             goalsData.forEachIndexed { idx, (title, target, current) ->
-                val ref = goalsCol(uid).document("seed_goal_${idx + 1}")
                 val st = if (current >= target) GoalStatus.COMPLETADA.name else GoalStatus.ACTIVA.name
                 batch.set(
-                    ref,
+                    goalsCol.document("seed_goal_${idx + 1}"),
                     mapOf(
-                        "userId" to uid,
                         "title" to title,
                         "department" to goalDepts[idx],
                         "targetValue" to target,
@@ -734,13 +750,14 @@ class EvasoftRepository(
                         "dueDate" to "2026-12-31",
                         "status" to st,
                         "notes" to goalNotes[idx],
+                        "createdBy" to uid,
                         "createdAt" to ts,
                         "updatedAt" to ts
                     )
                 )
             }
 
-            // Folios
+            // Sample folios
             val foliosSeed = listOf(
                 Triple("EV-2026-0101", "Mantenimiento preventivo servidores", 12500.0),
                 Triple("EV-2026-0102", "Insumos papelería y oficina", 3420.50),
@@ -761,54 +778,44 @@ class EvasoftRepository(
                 FolioStatus.PENDIENTE.name
             )
             foliosSeed.forEachIndexed { idx, (num, title, amount) ->
-                val ref = foliosCol(uid).document("seed_folio_${idx + 1}")
                 batch.set(
-                    ref,
+                    foliosCol.document("seed_folio_${idx + 1}"),
                     mapOf(
-                        "userId" to uid,
                         "folioNumber" to num,
                         "title" to title,
                         "category" to folioCats[idx],
                         "assignedTo" to folioAssignees[idx],
                         "amount" to amount,
                         "status" to folioStatuses[idx],
-                        "notes" to "Registro inicial cargado desde sincronización rápida.",
+                        "notes" to "Registro inicial cargado automáticamente en la nube.",
+                        "createdBy" to uid,
                         "createdAt" to ts,
                         "updatedAt" to ts
                     )
                 )
             }
 
-            // Directory Users
-            val dirUsers = listOf(
-                Triple(adminName.ifBlank { "Súper Administrador" }, adminEmail.ifBlank { "admin@grupoevasoft.mx" }, AccessRole.SUPER_ADMIN.name),
-                Triple("Carlos Méndez Ruiz", "carlos@grupoevasoft.mx", AccessRole.SUPERVISOR.name),
-                Triple("Mariana Torres Vega", "mariana@grupoevasoft.mx", AccessRole.ADMIN.name)
-            )
-            val dirDepts = listOf("Dirección", "Operaciones", "Administración")
-            dirUsers.forEachIndexed { idx, (name, email, role) ->
-                val ref = directoryUsersCol(uid).document("seed_dir_${idx + 1}")
-                batch.set(
-                    ref,
-                    mapOf(
-                        "userId" to uid,
-                        "fullName" to name.take(100),
-                        "email" to email.take(120),
-                        "accessRole" to role,
-                        "department" to dirDepts[idx],
-                        "active" to true,
-                        "createdAt" to ts,
-                        "updatedAt" to ts
-                    )
+            // Register primary Super Admin in directoryUsers
+            batch.set(
+                directoryUsersCol.document("seed_super_admin"),
+                mapOf(
+                    "fullName" to "Emilio Dario Torres Angel",
+                    "email" to SUPER_ADMIN_EMAIL,
+                    "accessRole" to AccessRole.SUPER_ADMIN.name,
+                    "department" to "Dirección General",
+                    "active" to true,
+                    "createdBy" to uid,
+                    "createdAt" to ts,
+                    "updatedAt" to ts
                 )
-            }
+            )
 
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
+            handleFirestoreError(e, OperationType.WRITE, workspaceRef.path)
             Result.failure(e)
         }
     }

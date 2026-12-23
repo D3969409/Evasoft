@@ -95,7 +95,7 @@ fun onGoogleSignInClicked(
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
-        onAuthError("Falta la configuración de Google Sign-In (default_web_client_id).")
+        onAuthError("Falta la configuración de Firebase (google-services.json / default_web_client_id).")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -114,13 +114,21 @@ fun onGoogleSignInClicked(
                 onAuthError("Tipo de credencial inesperado.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
+            Log.w(AUTH_TAG, "Google Sign-In cancelled: ${e.message}", e)
             onAuthCancelled()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "No se pudo iniciar sesión con Google.")
+            val raw = e.localizedMessage.orEmpty()
+            val friendly = when {
+                raw.contains("10") || raw.contains("DEVELOPER_ERROR", ignoreCase = true) ->
+                    "Error de firma SHA-1 en Google Sign-In. Verifica que el APK se haya firmado con debug.keystore.base64 registrado en Firebase."
+                raw.contains("network", ignoreCase = true) ->
+                    "Sin conexión a internet. Verifica tu red e intenta de nuevo."
+                else -> raw.ifBlank { "No se pudo iniciar sesión con Google." }
+            }
+            onAuthError(friendly)
         }
     }
 }

@@ -6,6 +6,9 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
+const val SUPER_ADMIN_EMAIL = "boxburguertgz@gmail.com"
+const val WORKSPACE_DOC_ID = "evasoft"
+
 enum class GoalStatus(val label: String) {
     ACTIVA("Activa"),
     COMPLETADA("Completada"),
@@ -43,26 +46,24 @@ enum class AccessRole(val label: String) {
 
 @Keep
 @IgnoreExtraProperties
-data class WorkspaceProfile(
+data class AllowedEmail(
     @DocumentId val id: String = "",
-    val userId: String = "",
-    val displayName: String = "",
     val email: String = "",
-    val companyName: String = "Grupo Evasoft",
-    val superAdminName: String? = null,
-    val superAdminEmail: String? = null,
-    val superAdminPasswordHash: String? = null,
-    val superAdminPasswordSalt: String? = null,
-    val privateModeEnabled: Boolean = false,
+    val fullName: String = "",
+    val accessRole: String = AccessRole.OPERADOR.name,
+    val employeeId: String? = null,
+    val active: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val parsedRole: AccessRole
+        get() = AccessRole.fromRaw(accessRole)
+}
 
 @Keep
 @IgnoreExtraProperties
 data class Employee(
     @DocumentId val id: String = "",
-    val userId: String = "",
     val code: String = "",
     val fullName: String = "",
     val roleTitle: String = "",
@@ -70,6 +71,7 @@ data class Employee(
     val email: String? = null,
     val phone: String? = null,
     val active: Boolean = true,
+    val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -78,7 +80,6 @@ data class Employee(
 @IgnoreExtraProperties
 data class Goal(
     @DocumentId val id: String = "",
-    val userId: String = "",
     val title: String = "",
     val department: String = "",
     val targetValue: Double = 100.0,
@@ -87,6 +88,7 @@ data class Goal(
     val dueDate: String? = null,
     val status: String = GoalStatus.ACTIVA.name,
     val notes: String? = null,
+    val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -101,7 +103,6 @@ data class Goal(
 @IgnoreExtraProperties
 data class Folio(
     @DocumentId val id: String = "",
-    val userId: String = "",
     val folioNumber: String = "",
     val title: String = "",
     val category: String = "",
@@ -110,6 +111,7 @@ data class Folio(
     val status: String = FolioStatus.PENDIENTE.name,
     val notes: String? = null,
     val photoBase64: String? = null,
+    val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -121,32 +123,35 @@ data class Folio(
 @IgnoreExtraProperties
 data class DirectoryUser(
     @DocumentId val id: String = "",
-    val userId: String = "",
     val fullName: String = "",
-    val username: String? = null,
     val email: String = "",
     val accessRole: String = AccessRole.OPERADOR.name,
     val department: String = "",
-    val passwordHash: String? = null,
-    val passwordSalt: String? = null,
     val active: Boolean = true,
+    val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val parsedRole: AccessRole
         get() = AccessRole.fromRaw(accessRole)
 
-    val hasCredentials: Boolean
-        get() = !passwordHash.isNullOrBlank() && !passwordSalt.isNullOrBlank()
+    val isPrimaryAdmin: Boolean
+        get() = email.trim().lowercase() == SUPER_ADMIN_EMAIL
 }
 
-data class ActiveStaffSession(
+data class ActiveMemberSession(
+    val uid: String,
     val displayName: String,
     val email: String,
     val role: AccessRole,
-    val department: String,
     val isSuperAdmin: Boolean
 )
+
+sealed interface AccessCheckState {
+    data object Checking : AccessCheckState
+    data class Authorized(val session: ActiveMemberSession) : AccessCheckState
+    data class Denied(val email: String, val reason: String) : AccessCheckState
+}
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>

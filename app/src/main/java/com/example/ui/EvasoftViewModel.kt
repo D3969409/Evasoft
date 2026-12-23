@@ -4,8 +4,8 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AccessCheckState
 import com.example.data.AccessRole
-import com.example.data.ActiveStaffSession
 import com.example.data.DirectoryUser
 import com.example.data.Employee
 import com.example.data.EvasoftRepository
@@ -14,13 +14,12 @@ import com.example.data.FolioStatus
 import com.example.data.Goal
 import com.example.data.GoalStatus
 import com.example.data.UiState
-import com.example.data.WorkspaceProfile
 import com.example.data.friendlyFirestoreMessage
 import com.example.util.ExportResult
 import com.example.util.ReportExporter
-import com.example.util.SecurityUtils
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,27 +29,37 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class EvasoftViewModel(
-    private val repository: EvasoftRepository,
-    val currentUserId: String,
-    val userDisplayName: String,
-    val userEmail: String
+    private val repository: EvasoftRepository
 ) : ViewModel() {
 
-    private fun <T> Flow<T>.asUiStateFlow(label: String): StateFlow<UiState<T>> =
-        map<T, UiState<T>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing $label", rootError)
-                emit(UiState.Error(friendlyFirestoreMessage(rootError)))
+    private val _accessState = MutableStateFlow<AccessCheckState>(AccessCheckState.Checking)
+    val accessState: StateFlow<AccessCheckState> = _accessState.asStateFlow()
+
+    private fun <T> Flow<T>.asGatedUiStateFlow(label: String): StateFlow<UiState<T>> =
+        _accessState
+            .flatMapLatest { state ->
+                if (state !is AccessCheckState.Authorized) {
+                    flowOf<UiState<T>>(UiState.Loading)
+                } else {
+                    this.map<T, UiState<T>> { UiState.Success(it) }
+                        .catch { error ->
+                            val fsErr = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (fsErr == null && error is CancellationException) throw error
+                            val rootError = fsErr ?: error
+                            Log.w(TAG, "Error observing $label", rootError)
+                            emit(UiState.Error(friendlyFirestoreMessage(rootError)))
+                        }
+                }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -58,23 +67,17 @@ class EvasoftViewModel(
                 initialValue = UiState.Loading
             )
 
-    val workspaceProfile: StateFlow<UiState<WorkspaceProfile?>> =
-        repository.observeWorkspaceProfile().asUiStateFlow("workspaceProfile")
-
     val employees: StateFlow<UiState<List<Employee>>> =
-        repository.observeEmployees().asUiStateFlow("employees")
+        repository.observeEmployees().asGatedUiStateFlow("employees")
 
     val goals: StateFlow<UiState<List<Goal>>> =
-        repository.observeGoals().asUiStateFlow("goals")
+        repository.observeGoals().asGatedUiStateFlow("goals")
 
     val folios: StateFlow<UiState<List<Folio>>> =
-        repository.observeFolios().asUiStateFlow("folios")
+        repository.observeFolios().asGatedUiStateFlow("folios")
 
     val directoryUsers: StateFlow<UiState<List<DirectoryUser>>> =
-        repository.observeDirectoryUsers().asUiStateFlow("directoryUsers")
-
-    private val _activeStaffSession = MutableStateFlow<ActiveStaffSession?>(null)
-    val activeStaffSession: StateFlow<ActiveStaffSession?> = _activeStaffSession.asStateFlow()
+        repository.observeDirectoryUsers().asGatedUiStateFlow("directoryUsers")
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -86,10 +89,30 @@ class EvasoftViewModel(
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     init {
+        verifyAccessAndSeed()
+    }
+
+    fun verifyAccessAndSeed() {
         viewModelScope.launch {
-            repository.ensureWorkspaceProfile(userDisplayName, userEmail)
-                .onFailure { Log.w(TAG, "Failed to ensure workspace profile: ${it.message}") }
+            _accessState.value = AccessCheckState.Checking
+            val result = repository.verifyCurrentUserAccess()
+            _accessState.value = result
+            if (result is AccessCheckState.Authorized && result.session.isSuperAdmin) {
+                repository.autoSeedIfEmpty()
+                    .onFailure { Log.w(TAG, "Auto-seed failed: ${it.message}") }
+            }
         }
+    }
+
+    private fun currentSessionIsSuperAdmin(): Boolean =
+        (_accessState.value as? AccessCheckState.Authorized)?.session?.isSuperAdmin == true
+
+    private fun requireSuperAdmin(): Boolean {
+        val allowed = currentSessionIsSuperAdmin()
+        if (!allowed) {
+            _messages.tryEmit("Solo el Súper Administrador puede realizar esta acción.")
+        }
+        return allowed
     }
 
     private fun runMutation(successMessage: String, block: suspend () -> Result<Unit>) {
@@ -105,137 +128,7 @@ class EvasoftViewModel(
         }
     }
 
-    private fun requireSuperAdmin(): Boolean {
-        val allowed = _activeStaffSession.value?.isSuperAdmin == true
-        if (!allowed) {
-            _messages.tryEmit("Solo el Súper Administrador puede realizar esta acción.")
-        }
-        return allowed
-    }
-
-    // --- Private Super Admin & Staff Authentication ---
-    fun setupSuperAdmin(
-        adminName: String,
-        adminEmail: String,
-        rawPassword: String
-    ) {
-        val cleanName = adminName.trim()
-        val cleanEmail = adminEmail.trim().lowercase()
-        if (cleanName.length < 2) {
-            _messages.tryEmit("Ingresa el nombre del Súper Administrador.")
-            return
-        }
-        if (cleanEmail.length < 3) {
-            _messages.tryEmit("Ingresa un correo o usuario válido.")
-            return
-        }
-        if (rawPassword.length < 8) {
-            _messages.tryEmit("La contraseña debe tener al menos 8 caracteres.")
-            return
-        }
-
-        val salt = SecurityUtils.generateSaltHex()
-        val hash = SecurityUtils.hashPassword(rawPassword, salt)
-
-        viewModelScope.launch {
-            _isBusy.value = true
-            try {
-                repository.configureSuperAdmin(cleanName, cleanEmail, hash, salt)
-                    .onSuccess {
-                        _activeStaffSession.value = ActiveStaffSession(
-                            displayName = cleanName,
-                            email = cleanEmail,
-                            role = AccessRole.SUPER_ADMIN,
-                            department = "Dirección General",
-                            isSuperAdmin = true
-                        )
-                        _messages.emit("Súper Administrador configurado y cifrado en la nube.")
-                    }
-                    .onFailure { _messages.emit(friendlyFirestoreMessage(it)) }
-            } finally {
-                _isBusy.value = false
-            }
-        }
-    }
-
-    fun updateSuperAdminPassword(newPassword: String) {
-        if (!requireSuperAdmin()) return
-        val profile = (workspaceProfile.value as? UiState.Success)?.data ?: run {
-            _messages.tryEmit("No se encontró el perfil del espacio.")
-            return
-        }
-        val name = profile.superAdminName?.ifBlank { userDisplayName } ?: userDisplayName
-        val email = profile.superAdminEmail?.ifBlank { userEmail } ?: userEmail
-        setupSuperAdmin(name, email, newPassword)
-    }
-
-    fun loginStaff(identifier: String, rawPassword: String): String? {
-        val cleanId = identifier.trim().lowercase()
-        if (cleanId.isEmpty() || rawPassword.isEmpty()) {
-            return "Ingresa tu usuario/correo y contraseña."
-        }
-
-        val profile = (workspaceProfile.value as? UiState.Success)?.data
-        val adminEmail = profile?.superAdminEmail?.trim()?.lowercase()
-        val adminName = profile?.superAdminName?.trim()?.lowercase()
-
-        // 1. Check Super Admin credentials first
-        if (profile != null &&
-            !profile.superAdminPasswordHash.isNullOrBlank() &&
-            !profile.superAdminPasswordSalt.isNullOrBlank()
-        ) {
-            val idMatches = cleanId == adminEmail || cleanId == adminName
-            if (idMatches && SecurityUtils.verifyPassword(
-                    rawPassword,
-                    profile.superAdminPasswordSalt,
-                    profile.superAdminPasswordHash
-                )
-            ) {
-                _activeStaffSession.value = ActiveStaffSession(
-                    displayName = profile.superAdminName ?: userDisplayName,
-                    email = profile.superAdminEmail ?: userEmail,
-                    role = AccessRole.SUPER_ADMIN,
-                    department = "Dirección General",
-                    isSuperAdmin = true
-                )
-                return null
-            }
-        }
-
-        // 2. Check authorized staff created by the Super Admin
-        val staffList = (directoryUsers.value as? UiState.Success)?.data.orEmpty()
-        val match = staffList.firstOrNull { user ->
-            user.active &&
-                user.hasCredentials &&
-                (user.email.trim().lowercase() == cleanId ||
-                    (user.username?.trim()?.lowercase() == cleanId && cleanId.isNotEmpty()))
-        }
-
-        if (match != null && SecurityUtils.verifyPassword(
-                rawPassword,
-                match.passwordSalt,
-                match.passwordHash
-            )
-        ) {
-            val isRoleSuperAdmin = match.parsedRole == AccessRole.SUPER_ADMIN
-            _activeStaffSession.value = ActiveStaffSession(
-                displayName = match.fullName,
-                email = match.email,
-                role = match.parsedRole,
-                department = match.department,
-                isSuperAdmin = isRoleSuperAdmin
-            )
-            return null
-        }
-
-        return "Credenciales inválidas o usuario inactivo. Solo el Súper Administrador puede autorizar cuentas."
-    }
-
-    fun switchStaffUser() {
-        _activeStaffSession.value = null
-    }
-
-    // --- Employees ---
+    // --- Employees (Super Admin only; syncs allowedEmails for Google Sign-In) ---
     fun saveEmployee(
         existingId: String?,
         code: String,
@@ -246,21 +139,30 @@ class EvasoftViewModel(
         phone: String?,
         active: Boolean
     ) {
-        val msg = if (existingId.isNullOrBlank()) "Empleado registrado en la nube." else "Empleado actualizado."
+        if (!requireSuperAdmin()) return
+        val msg = if (existingId.isNullOrBlank()) {
+            if (!email.isNullOrBlank()) "Empleado guardado y correo autorizado." else "Empleado registrado en la nube."
+        } else {
+            "Empleado actualizado."
+        }
         runMutation(msg) {
             repository.saveEmployee(existingId, code, fullName, roleTitle, department, email, phone, active)
         }
     }
 
     fun toggleEmployeeActive(employee: Employee) {
+        if (!requireSuperAdmin()) return
         val newActive = !employee.active
-        runMutation(if (newActive) "Empleado reactivado." else "Empleado marcado como inactivo.") {
-            repository.toggleEmployeeActive(employee.id, newActive)
+        runMutation(if (newActive) "Empleado reactivado." else "Empleado suspendido (acceso revocado).") {
+            repository.toggleEmployeeActive(employee, newActive)
         }
     }
 
-    fun deleteEmployee(employeeId: String) {
-        runMutation("Empleado eliminado.") { repository.deleteEmployee(employeeId) }
+    fun deleteEmployee(employee: Employee) {
+        if (!requireSuperAdmin()) return
+        runMutation("Empleado eliminado y acceso revocado.") {
+            repository.deleteEmployee(employee)
+        }
     }
 
     // --- Goals ---
@@ -275,7 +177,7 @@ class EvasoftViewModel(
         status: GoalStatus,
         notes: String?
     ) {
-        val msg = if (existingId.isNullOrBlank()) "Meta registrada." else "Meta actualizada."
+        val msg = if (existingId.isNullOrBlank()) "Meta registrada en la nube." else "Meta actualizada."
         runMutation(msg) {
             repository.saveGoal(existingId, title, department, targetValue, currentValue, unit, dueDate, status, notes)
         }
@@ -297,6 +199,7 @@ class EvasoftViewModel(
     }
 
     fun deleteGoal(goalId: String) {
+        if (!requireSuperAdmin()) return
         runMutation("Meta eliminada.") { repository.deleteGoal(goalId) }
     }
 
@@ -325,74 +228,46 @@ class EvasoftViewModel(
     }
 
     fun deleteFolio(folioId: String) {
+        if (!requireSuperAdmin()) return
         runMutation("Folio eliminado.") { repository.deleteFolio(folioId) }
     }
 
-    // --- Directory Users (Super Admin ONLY) ---
+    // --- Directory Users (Super Admin only; syncs allowedEmails for Google Sign-In) ---
     fun saveDirectoryUser(
         existingId: String?,
         fullName: String,
-        username: String?,
         email: String,
         accessRole: AccessRole,
         department: String,
-        active: Boolean,
-        rawPassword: String?
+        active: Boolean
     ) {
         if (!requireSuperAdmin()) return
-
-        var passwordHash: String? = null
-        var passwordSalt: String? = null
-        val cleanPw = rawPassword?.trim().orEmpty()
-        if (existingId.isNullOrBlank() && cleanPw.length < 6) {
-            _messages.tryEmit("Asigna una contraseña inicial de al menos 6 caracteres.")
-            return
-        }
-        if (cleanPw.isNotEmpty()) {
-            if (cleanPw.length < 6) {
-                _messages.tryEmit("La contraseña debe tener al menos 6 caracteres.")
-                return
-            }
-            passwordSalt = SecurityUtils.generateSaltHex()
-            passwordHash = SecurityUtils.hashPassword(cleanPw, passwordSalt)
-        }
-
-        val msg = if (existingId.isNullOrBlank()) "Usuario autorizado creado por Súper Admin." else "Usuario actualizado."
+        val msg = if (existingId.isNullOrBlank()) "Correo autorizado agregado." else "Usuario actualizado."
         runMutation(msg) {
-            repository.saveDirectoryUser(
-                existingId = existingId,
-                fullName = fullName,
-                username = username,
-                email = email,
-                accessRole = accessRole,
-                department = department,
-                active = active,
-                passwordHash = passwordHash,
-                passwordSalt = passwordSalt
-            )
+            repository.saveDirectoryUser(existingId, fullName, email, accessRole, department, active)
         }
     }
 
     fun toggleDirectoryUserActive(user: DirectoryUser) {
         if (!requireSuperAdmin()) return
         val newActive = !user.active
-        runMutation(if (newActive) "Acceso activado." else "Acceso desactivado.") {
-            repository.toggleDirectoryUserActive(user.id, newActive)
+        runMutation(if (newActive) "Acceso activado." else "Acceso revocado.") {
+            repository.toggleDirectoryUserActive(user, newActive)
         }
     }
 
-    fun deleteDirectoryUser(docId: String) {
+    fun deleteDirectoryUser(user: DirectoryUser) {
         if (!requireSuperAdmin()) return
-        runMutation("Usuario eliminado.") { repository.deleteDirectoryUser(docId) }
+        runMutation("Usuario eliminado y acceso revocado.") {
+            repository.deleteDirectoryUser(user)
+        }
     }
 
     // --- Cloud Seed & Reports ---
     fun seedInitialData() {
         if (!requireSuperAdmin()) return
-        runMutation("Datos iniciales sincronizados en Firestore.") {
-            val adminName = _activeStaffSession.value?.displayName ?: userDisplayName
-            val adminEmail = _activeStaffSession.value?.email ?: userEmail
-            repository.seedInitialData(adminName, adminEmail)
+        runMutation("Datos iniciales cargados en Firestore.") {
+            repository.seedInitialData()
         }
     }
 

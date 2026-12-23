@@ -27,8 +27,6 @@ import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -61,13 +59,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccessRole
 import com.example.data.DirectoryUser
 import com.example.data.Employee
+import com.example.data.SUPER_ADMIN_EMAIL
 import com.example.data.UiState
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateView
@@ -82,22 +79,13 @@ fun EquipoScreen(
     isBusy: Boolean,
     onSaveEmployee: (String?, String, String, String, String, String?, String?, Boolean) -> Unit,
     onToggleEmployee: (Employee) -> Unit,
-    onDeleteEmployee: (String) -> Unit,
-    onSaveDirectoryUser: (
-        existingId: String?,
-        fullName: String,
-        username: String?,
-        email: String,
-        accessRole: AccessRole,
-        department: String,
-        active: Boolean,
-        rawPassword: String?
-    ) -> Unit,
+    onDeleteEmployee: (Employee) -> Unit,
+    onSaveDirectoryUser: (String?, String, String, AccessRole, String, Boolean) -> Unit,
     onToggleDirectoryUser: (DirectoryUser) -> Unit,
-    onDeleteDirectoryUser: (String) -> Unit,
+    onDeleteDirectoryUser: (DirectoryUser) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Empleados, 1 = Usuarios
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Empleados, 1 = Accesos
     var searchQuery by remember { mutableStateOf("") }
 
     var editingEmployee by remember { mutableStateOf<Employee?>(null) }
@@ -108,13 +96,11 @@ fun EquipoScreen(
     var showUserSheet by remember { mutableStateOf(false) }
     var pendingDeleteUser by remember { mutableStateOf<DirectoryUser?>(null) }
 
-    val canShowFab = selectedTab == 0 || isSuperAdmin
-
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
-            if (canShowFab) {
+            if (isSuperAdmin) {
                 FloatingActionButton(
                     onClick = {
                         if (selectedTab == 0) {
@@ -131,7 +117,7 @@ fun EquipoScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = if (selectedTab == 0) "Nuevo empleado" else "Nuevo usuario"
+                        contentDescription = if (selectedTab == 0) "Nuevo empleado" else "Autorizar correo"
                     )
                 }
             }
@@ -155,12 +141,12 @@ fun EquipoScreen(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    label = { Text("Usuarios") }
+                    label = { Text("Accesos") }
                 )
             }
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (selectedTab == 1 && !isSuperAdmin) {
+            if (!isSuperAdmin) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -180,7 +166,7 @@ fun EquipoScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Solo el Súper Administrador puede crear, editar o suspender usuarios de la plantilla.",
+                            text = "Solo el Súper Administrador ($SUPER_ADMIN_EMAIL) puede dar de alta, editar o suspender empleados y correos autorizados.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
@@ -193,7 +179,7 @@ fun EquipoScreen(
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = {
-                    Text(if (selectedTab == 0) "Buscar empleado..." else "Buscar usuario o rol...")
+                    Text(if (selectedTab == 0) "Buscar empleado o correo..." else "Buscar correo autorizado o rol...")
                 },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 singleLine = true,
@@ -212,6 +198,7 @@ fun EquipoScreen(
                                 q.isEmpty() ||
                                     e.fullName.lowercase().contains(q) ||
                                     e.code.lowercase().contains(q) ||
+                                    (e.email ?: "").lowercase().contains(q) ||
                                     e.department.lowercase().contains(q) ||
                                     e.roleTitle.lowercase().contains(q)
                             }
@@ -219,9 +206,11 @@ fun EquipoScreen(
                         if (filtered.isEmpty()) {
                             EmptyStateView(
                                 title = "Sin empleados",
-                                subtitle = "Registra al personal operativo y administrativo de Grupo Evasoft.",
-                                actionLabel = "Nuevo empleado",
-                                onAction = { editingEmployee = null; showEmployeeSheet = true }
+                                subtitle = "Registra al personal con su correo de Google para permitirles entrar a la app.",
+                                actionLabel = if (isSuperAdmin) "Nuevo empleado" else null,
+                                onAction = if (isSuperAdmin) {
+                                    { editingEmployee = null; showEmployeeSheet = true }
+                                } else null
                             )
                         } else {
                             LazyColumn(
@@ -231,6 +220,7 @@ fun EquipoScreen(
                                 items(filtered, key = { it.id }) { emp ->
                                     EmployeeCard(
                                         employee = emp,
+                                        canManage = isSuperAdmin,
                                         onToggle = { onToggleEmployee(emp) },
                                         onEdit = { editingEmployee = emp; showEmployeeSheet = true },
                                         onDelete = { pendingDeleteEmp = emp }
@@ -250,18 +240,15 @@ fun EquipoScreen(
                             directoryUsersState.data.filter { u ->
                                 q.isEmpty() ||
                                     u.fullName.lowercase().contains(q) ||
-                                    (u.username ?: "").lowercase().contains(q) ||
                                     u.email.lowercase().contains(q) ||
                                     u.parsedRole.label.lowercase().contains(q)
                             }
                         }
                         if (filtered.isEmpty()) {
                             EmptyStateView(
-                                title = "Sin usuarios autorizados",
-                                subtitle = if (isSuperAdmin)
-                                    "Genera las cuentas de tu plantilla con contraseña cifrada para acceso privado."
-                                else "Aún no hay otros usuarios registrados por el Súper Administrador.",
-                                actionLabel = if (isSuperAdmin) "Crear usuario" else null,
+                                title = "Sin accesos registrados",
+                                subtitle = "Cada correo de Google autorizado aquí o en Empleados podrá ingresar a la app.",
+                                actionLabel = if (isSuperAdmin) "Autorizar correo" else null,
                                 onAction = if (isSuperAdmin) {
                                     { editingUser = null; showUserSheet = true }
                                 } else null
@@ -288,7 +275,7 @@ fun EquipoScreen(
         }
     }
 
-    if (showEmployeeSheet) {
+    if (showEmployeeSheet && isSuperAdmin) {
         EmployeeEditorSheet(
             initial = editingEmployee,
             isBusy = isBusy,
@@ -305,8 +292,8 @@ fun EquipoScreen(
             initial = editingUser,
             isBusy = isBusy,
             onDismiss = { showUserSheet = false },
-            onConfirm = { name, username, email, role, dept, active, rawPassword ->
-                onSaveDirectoryUser(editingUser?.id, name, username, email, role, dept, active, rawPassword)
+            onConfirm = { name, email, role, dept, active ->
+                onSaveDirectoryUser(editingUser?.id, name, email, role, dept, active)
                 showUserSheet = false
             }
         )
@@ -316,9 +303,9 @@ fun EquipoScreen(
         AlertDialog(
             onDismissRequest = { pendingDeleteEmp = null },
             title = { Text("Eliminar empleado") },
-            text = { Text("¿Eliminar a ${target.fullName} (${target.code})?") },
+            text = { Text("¿Eliminar a ${target.fullName} (${target.code}) y revocar su acceso por correo si tenía uno?") },
             confirmButton = {
-                Button(onClick = { onDeleteEmployee(target.id); pendingDeleteEmp = null }) { Text("Eliminar") }
+                Button(onClick = { onDeleteEmployee(target); pendingDeleteEmp = null }) { Text("Eliminar") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteEmp = null }) { Text("Cancelar") }
@@ -329,10 +316,10 @@ fun EquipoScreen(
     pendingDeleteUser?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteUser = null },
-            title = { Text("Eliminar usuario") },
-            text = { Text("¿Revocar el acceso y eliminar a ${target.fullName} de la plantilla?") },
+            title = { Text("Revocar acceso") },
+            text = { Text("¿Eliminar a ${target.fullName} (${target.email}) de la lista de accesos autorizados?") },
             confirmButton = {
-                Button(onClick = { onDeleteDirectoryUser(target.id); pendingDeleteUser = null }) { Text("Eliminar") }
+                Button(onClick = { onDeleteDirectoryUser(target); pendingDeleteUser = null }) { Text("Eliminar") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteUser = null }) { Text("Cancelar") }
@@ -344,6 +331,7 @@ fun EquipoScreen(
 @Composable
 private fun EmployeeCard(
     employee: Employee,
+    canManage: Boolean,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -401,7 +389,9 @@ private fun EmployeeCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                Switch(checked = employee.active, onCheckedChange = { onToggle() })
+                if (canManage) {
+                    Switch(checked = employee.active, onCheckedChange = { onToggle() })
+                }
             }
 
             if (!employee.email.isNullOrBlank() || !employee.phone.isNullOrBlank()) {
@@ -422,16 +412,26 @@ private fun EmployeeCard(
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                StatusBadge(
-                    text = if (employee.active) "Activo" else "Inactivo",
-                    color = if (employee.active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
-                )
-                Row {
-                    IconButton(onClick = onEdit) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "Editar empleado", modifier = Modifier.size(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusBadge(
+                        text = if (employee.active) "Activo" else "Suspendido",
+                        color = if (employee.active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
+                    )
+                    if (!employee.email.isNullOrBlank()) {
+                        StatusBadge(
+                            text = if (employee.active) "Google autorizado" else "Acceso revocado",
+                            color = if (employee.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        )
                     }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Eliminar empleado", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                }
+                if (canManage) {
+                    Row {
+                        IconButton(onClick = onEdit) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Editar empleado", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = onDelete) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Eliminar empleado", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
@@ -467,14 +467,10 @@ private fun DirectoryUserCard(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(user.fullName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val subtitle = buildString {
-                        if (!user.username.isNullOrBlank()) append("@${user.username} • ")
-                        append(user.email)
-                    }
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(user.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(user.department, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
-                if (canManage) {
+                if (canManage && !user.isPrimaryAdmin) {
                     Switch(checked = user.active, onCheckedChange = { onToggle() })
                 }
             }
@@ -486,19 +482,17 @@ private fun DirectoryUserCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusBadge(text = user.parsedRole.label, color = roleColor)
                     StatusBadge(
-                        text = if (user.hasCredentials && user.active) "Acceso listo"
-                        else if (!user.active) "Suspendido"
-                        else "Sin contraseña",
-                        color = if (user.hasCredentials && user.active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
+                        text = if (user.active) "Autorizado" else "Suspendido",
+                        color = if (user.active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
                     )
                 }
-                if (canManage) {
+                if (canManage && !user.isPrimaryAdmin) {
                     Row {
                         IconButton(onClick = onEdit) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "Editar usuario", modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = "Editar acceso", modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = onDelete) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Eliminar usuario", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Delete, contentDescription = "Eliminar acceso", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -535,14 +529,19 @@ private fun EmployeeEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(if (initial == null) "Nuevo empleado" else "Editar empleado", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                text = "Si registras su correo de Google, ese correo quedará autorizado automáticamente para iniciar sesión en la app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Clave * (ej. EMP-005)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Nombre completo *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = roleTitle, onValueChange = { roleTitle = it }, label = { Text("Puesto *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = department, onValueChange = { department = it }, label = { Text("Área / Departamento *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Correo (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Correo de Google (autoriza acceso)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Teléfono (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Empleado activo")
+                Text("Empleado activo (puede entrar)")
                 Switch(checked = active, onCheckedChange = { active = it })
             }
             if (localError != null) Text(localError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -550,11 +549,16 @@ private fun EmployeeEditorSheet(
                 OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cancelar") }
                 Button(
                     onClick = {
+                        val cleanEmail = email.trim().lowercase()
                         if (code.isBlank() || fullName.trim().length < 2 || roleTitle.isBlank() || department.isBlank()) {
                             localError = "Completa los campos obligatorios."
                             return@Button
                         }
-                        onConfirm(code, fullName, roleTitle, department, email.ifBlank { null }, phone.ifBlank { null }, active)
+                        if (cleanEmail.isNotEmpty() && !cleanEmail.contains("@")) {
+                            localError = "Ingresa un correo de Google válido."
+                            return@Button
+                        }
+                        onConfirm(code, fullName, roleTitle, department, cleanEmail.ifBlank { null }, phone.ifBlank { null }, active)
                     },
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f)
@@ -570,14 +574,11 @@ private fun DirectoryUserEditorSheet(
     initial: DirectoryUser?,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (String, String?, String, AccessRole, String, Boolean, String?) -> Unit
+    onConfirm: (String, String, AccessRole, String, Boolean) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var fullName by remember(initial) { mutableStateOf(initial?.fullName ?: "") }
-    var username by remember(initial) { mutableStateOf(initial?.username ?: "") }
     var email by remember(initial) { mutableStateOf(initial?.email ?: "") }
-    var password by remember(initial) { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
     var role by remember(initial) { mutableStateOf(initial?.parsedRole ?: AccessRole.OPERADOR) }
     var department by remember(initial) { mutableStateOf(initial?.department ?: "Operaciones") }
     var active by remember(initial) { mutableStateOf(initial?.active ?: true) }
@@ -593,36 +594,11 @@ private fun DirectoryUserEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (initial == null) "Generar usuario de plantilla" else "Editar usuario autorizado",
+                text = if (initial == null) "Autorizar correo de Google" else "Editar acceso autorizado",
                 style = MaterialTheme.typography.headlineSmall
             )
             OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Nombre completo *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Usuario corto (opcional, ej. carlos.m)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Correo electrónico *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = {
-                    Text(
-                        if (initial == null || !initial.hasCredentials) "Contraseña inicial (mín. 6) *"
-                        else "Nueva contraseña (vacío para conservar)"
-                    )
-                },
-                leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "Mostrar contraseña"
-                        )
-                    }
-                },
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("user_password_input")
-            )
+            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Correo de Google *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = department, onValueChange = { department = it }, label = { Text("Área *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Text("Rol operativo", style = MaterialTheme.typography.labelMedium)
             Row(
@@ -644,27 +620,12 @@ private fun DirectoryUserEditorSheet(
                 OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cancelar") }
                 Button(
                     onClick = {
-                        if (fullName.trim().length < 2 || !email.contains("@") || department.isBlank()) {
-                            localError = "Verifica nombre, correo y área."
+                        val cleanEmail = email.trim().lowercase()
+                        if (fullName.trim().length < 2 || !cleanEmail.contains("@") || department.isBlank()) {
+                            localError = "Verifica nombre, correo de Google y área."
                             return@Button
                         }
-                        if ((initial == null || !initial.hasCredentials) && password.trim().length < 6) {
-                            localError = "Asigna una contraseña de al menos 6 caracteres."
-                            return@Button
-                        }
-                        if (password.isNotEmpty() && password.trim().length < 6) {
-                            localError = "La nueva contraseña debe tener al menos 6 caracteres."
-                            return@Button
-                        }
-                        onConfirm(
-                            fullName,
-                            username.ifBlank { null },
-                            email,
-                            role,
-                            department,
-                            active,
-                            password.ifBlank { null }
-                        )
+                        onConfirm(fullName, cleanEmail, role, department, active)
                     },
                     enabled = !isBusy,
                     modifier = Modifier

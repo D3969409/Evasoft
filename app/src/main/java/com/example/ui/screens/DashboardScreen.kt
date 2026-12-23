@@ -100,7 +100,7 @@ fun DashboardScreen(
     val activeEmployees = employees.count { it.active }
     val avgGoalProgress = if (goals.isEmpty()) 0f else goals.map { it.progressFraction }.average().toFloat()
     val completedGoals = goals.count { it.parsedStatus == GoalStatus.COMPLETADA }
-    val isWorkspaceEmpty = employees.isEmpty() && goals.isEmpty() && folios.isEmpty() && dirUsers.isEmpty()
+    val isWorkspaceEmpty = employees.isEmpty() && goals.isEmpty() && folios.isEmpty()
     val allLoaded = employeesState is UiState.Success && goalsState is UiState.Success &&
         foliosState is UiState.Success && directoryUsersState is UiState.Success
 
@@ -207,7 +207,7 @@ fun DashboardScreen(
                             )
                         }
                         Text(
-                            text = "Carga empleados, metas, folios y usuarios de ejemplo en Firebase Firestore para explorar todos los módulos al instante.",
+                            text = "Carga empleados, metas y folios de ejemplo en Firebase Firestore para explorar todos los módulos al instante.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                         )

@@ -2,9 +2,9 @@
     <string name="app_name">Grupo Evasoft</string>
     <string name="app_tagline">Gestión Operativa y Administrativa</string>
     <string name="auth_title">Bienvenido a Grupo Evasoft</string>
-    <string name="auth_subtitle">Controla folios, metas, empleados y evidencias con sincronización en tiempo real en la nube.</string>
+    <string name="auth_subtitle">Acceso privado para el Súper Administrador y empleados autorizados con correo de Google.</string>
     <string name="auth_google_button">Continuar con Google</string>
-    <string name="auth_security_note">Tus datos se protegen con inicio de sesión de Google y reglas de seguridad en Firebase Firestore.</string>
+    <string name="auth_security_note">Tus datos se protegen con Google Sign-In y reglas de seguridad en Firebase Firestore.</string>
 
     <string name="nav_home">Inicio</string>
     <string name="nav_folios">Folios</string>

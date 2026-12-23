@@ -8,13 +8,48 @@ const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ALICE_UID = "alice_123";
-const BOB_UID = "bob_456";
+const ADMIN_UID = "admin_emilio";
+const ADMIN_EMAIL = "boxburguertgz@gmail.com";
+const EMP_UID = "emp_carlos";
+const EMP_EMAIL = "carlos.mendez@gmail.com";
+const STRANGER_UID = "stranger_999";
+const STRANGER_EMAIL = "intruso@gmail.com";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
 ).split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function ws(db) {
+  return db.collection("workspaces").doc("evasoft");
+}
+
+function adminCtx() {
+  return testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+}
+
+function empCtx() {
+  return testEnv
+    .authenticatedContext(EMP_UID, {
+      email: EMP_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+}
+
+function strangerCtx() {
+  return testEnv
+    .authenticatedContext(STRANGER_UID, {
+      email: STRANGER_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+}
 
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
@@ -29,351 +64,246 @@ before(async () => {
 });
 
 after(async () => {
-  if (testEnv) {
-    await testEnv.cleanup();
-  }
+  if (testEnv) await testEnv.cleanup();
 });
 
 beforeEach(async () => {
-  if (testEnv) {
-    await testEnv.clearFirestore();
-  }
+  if (testEnv) await testEnv.clearFirestore();
 });
 
-// --- Unauthenticated Denial ---
-test("Unauthenticated user: denied across all workspace collections", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const now = new Date(Date.now() - 1000);
-
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("employees").get()
-  );
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("goals").get()
-  );
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("folios").get()
-  );
-  await assertFails(
-    unauthDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("folios")
-      .doc("f1")
-      .set({
-        userId: ALICE_UID,
-        folioNumber: "EV-2026-0001",
-        title: "Unauthorized",
-        category: "Operaciones",
-        amount: 100,
-        status: "PENDIENTE",
-        createdAt: now,
-        updatedAt: now,
-      })
-  );
+test("Unauthenticated users are denied across the entire workspace", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  await assertFails(ws(unauth).get());
+  await assertFails(ws(unauth).collection("employees").get());
+  await assertFails(ws(unauth).collection("folios").get());
+  await assertFails(ws(unauth).collection("goals").get());
+  await assertFails(ws(unauth).collection("allowedEmails").doc(EMP_EMAIL).get());
 });
 
-// --- WorkspaceProfile ---
-test("WorkspaceProfile: owner CRUD + private Super Admin config succeeds, cross-user & ghost fields fail", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-  const updated = new Date(Date.now() - 1000);
+test("Super Admin (boxburguertgz@gmail.com) has full access; unverified email denied", async () => {
+  const adminDb = adminCtx();
+  const unverifiedDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: false,
+    })
+    .firestore();
+  const now = new Date(Date.now() - 5000);
 
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      displayName: "Ana López",
-      email: "ana@evasoft.mx",
+  await assertFails(
+    ws(unverifiedDb).set({
       companyName: "Grupo Evasoft",
-      createdAt: created,
-      updatedAt: created,
+      superAdminEmail: ADMIN_EMAIL,
+      createdAt: now,
+      updatedAt: now,
     })
   );
 
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(aliceDb.collection("users").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(
+    ws(adminDb).set({
+      companyName: "Grupo Evasoft",
+      superAdminEmail: ADMIN_EMAIL,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      superAdminName: "Emilio Dario Torres Angel",
-      superAdminEmail: "emilio@evasoft.mx",
-      superAdminPasswordHash: "a".repeat(64),
-      superAdminPasswordSalt: "b".repeat(32),
-      privateModeEnabled: true,
-      updatedAt: updated,
+    ws(adminDb).collection("allowedEmails").doc(EMP_EMAIL).set({
+      email: EMP_EMAIL,
+      fullName: "Carlos Méndez",
+      accessRole: "OPERADOR",
+      employeeId: "emp_1",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    ws(adminDb).collection("employees").doc("emp_1").set({
+      code: "EMP-001",
+      fullName: "Carlos Méndez",
+      roleTitle: "Operador",
+      department: "Operaciones",
+      email: EMP_EMAIL,
+      active: true,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
     })
   );
 
   // Reject ghost field
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
+    ws(adminDb).collection("employees").doc("emp_bad").set({
+      code: "EMP-002",
+      fullName: "Bad",
+      roleTitle: "Op",
+      department: "Ops",
+      active: true,
+      createdBy: ADMIN_UID,
       isAdmin: true,
-      updatedAt: updated,
-    })
-  );
-
-  // Reject immutable createdAt mutation
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      createdAt: updated,
-      updatedAt: updated,
+      createdAt: now,
+      updatedAt: now,
     })
   );
 });
 
-// --- Employees ---
-test("Employees: Kotlin create/partial update/list succeed; extra @DocumentId 'id' & cross-user fail", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-  const updated = new Date(Date.now() - 1000);
-
-  const empCol = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("employees");
-
-  // Empty collection list succeeds
-  await assertSucceeds(empCol.get());
+test("Stranger Google account is blocked from workspace data and other emails", async () => {
+  const adminDb = adminCtx();
+  const strangerDb = strangerCtx();
+  const now = new Date(Date.now() - 5000);
 
   await assertSucceeds(
-    empCol.doc("emp_01").set({
-      userId: ALICE_UID,
+    ws(adminDb).collection("allowedEmails").doc(EMP_EMAIL).set({
+      email: EMP_EMAIL,
+      fullName: "Carlos Méndez",
+      accessRole: "OPERADOR",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Stranger can check their own email (gets null/not-found allowed), CANNOT read Carlos's email or list allowlist
+  await assertSucceeds(
+    ws(strangerDb).collection("allowedEmails").doc(STRANGER_EMAIL).get()
+  );
+  await assertFails(
+    ws(strangerDb).collection("allowedEmails").doc(EMP_EMAIL).get()
+  );
+  await assertFails(ws(strangerDb).collection("allowedEmails").get());
+
+  // Stranger cannot read or write operational collections
+  await assertFails(ws(strangerDb).collection("employees").get());
+  await assertFails(ws(strangerDb).collection("folios").get());
+  await assertFails(ws(strangerDb).collection("goals").get());
+  await assertFails(
+    ws(strangerDb).collection("folios").doc("f1").set({
+      folioNumber: "EV-2026-9999",
+      title: "Intrusión",
+      category: "Operaciones",
+      amount: 100,
+      status: "PENDIENTE",
+      createdBy: STRANGER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Authorized active employee can read workspace and manage folios/goals, but cannot manage users/employees or delete", async () => {
+  const adminDb = adminCtx();
+  const empDb = empCtx();
+  const now = new Date(Date.now() - 5000);
+  const later = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    ws(adminDb).collection("allowedEmails").doc(EMP_EMAIL).set({
+      email: EMP_EMAIL,
+      fullName: "Carlos Méndez",
+      accessRole: "OPERADOR",
+      employeeId: "emp_1",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    ws(adminDb).collection("employees").doc("emp_1").set({
       code: "EMP-001",
       fullName: "Carlos Méndez",
-      roleTitle: "Coordinador Operativo",
+      roleTitle: "Operador",
       department: "Operaciones",
-      email: "carlos@evasoft.mx",
-      phone: "9611234567",
+      email: EMP_EMAIL,
       active: true,
-      createdAt: created,
-      updatedAt: created,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
     })
   );
 
-  // Toggle active status (matches partial update in Kotlin)
+  // Can check own allowlist doc & read workspace collections
+  await assertSucceeds(ws(empDb).collection("allowedEmails").doc(EMP_EMAIL).get());
+  await assertSucceeds(ws(empDb).collection("employees").get());
+  await assertSucceeds(ws(empDb).collection("folios").get());
+  await assertSucceeds(ws(empDb).collection("goals").get());
+
+  // Can create & update a folio
   await assertSucceeds(
-    empCol.doc("emp_01").update({
-      active: false,
-      updatedAt: updated,
-    })
-  );
-
-  // Cross-user isolation
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("employees")
-      .doc("emp_01")
-      .get()
-  );
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("employees").get()
-  );
-
-  // Reject 'id' field in body (would clash with @DocumentId)
-  await assertFails(
-    empCol.doc("emp_02").set({
-      id: "emp_02",
-      userId: ALICE_UID,
-      code: "EMP-002",
-      fullName: "Extra ID",
-      roleTitle: "Analista",
-      department: "Admin",
-      active: true,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // Reject future timestamp
-  await assertFails(
-    empCol.doc("emp_03").set({
-      userId: ALICE_UID,
-      code: "EMP-003",
-      fullName: "Future User",
-      roleTitle: "Analista",
-      department: "Admin",
-      active: true,
-      createdAt: new Date(Date.now() + 60000),
-      updatedAt: created,
-    })
-  );
-});
-
-// --- Goals ---
-test("Goals: create, progress update, and invalid status/target rejection", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-  const updated = new Date(Date.now() - 1000);
-
-  const goalsCol = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("goals");
-
-  await assertSucceeds(
-    goalsCol.doc("goal_01").set({
-      userId: ALICE_UID,
-      title: "Cerrar auditoría trimestral",
-      department: "Administración",
-      targetValue: 100,
-      currentValue: 45,
-      unit: "%",
-      dueDate: "2026-12-31",
-      status: "ACTIVA",
-      notes: "Revisión con finanzas",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  await assertSucceeds(
-    goalsCol.doc("goal_01").update({
-      currentValue: 100,
-      status: "COMPLETADA",
-      updatedAt: updated,
-    })
-  );
-
-  // Reject invalid status casing
-  await assertFails(
-    goalsCol.doc("goal_01").update({
-      currentValue: 50,
-      status: "activa",
-      updatedAt: updated,
-    })
-  );
-
-  // Reject targetValue <= 0
-  await assertFails(
-    goalsCol.doc("goal_02").set({
-      userId: ALICE_UID,
-      title: "Meta inválida",
-      department: "Operaciones",
-      targetValue: 0,
-      currentValue: 0,
-      unit: "Unidades",
-      status: "ACTIVA",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-});
-
-// --- Folios ---
-test("Folios: create with optional compressed photo, status update, immutable folioNumber", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-  const updated = new Date(Date.now() - 1000);
-
-  const foliosCol = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("folios");
-
-  await assertSucceeds(
-    foliosCol.doc("folio_01").set({
-      userId: ALICE_UID,
+    ws(empDb).collection("folios").doc("f1").set({
       folioNumber: "EV-2026-0001",
-      title: "Compra de refacciones",
-      category: "Compras",
-      assignedTo: "Carlos Méndez",
-      amount: 4850.5,
-      status: "PENDIENTE",
-      notes: "Urgente para sucursal norte",
-      photoBase64: "dGVzdF9pbWFnZQ==",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // Status-only action update
-  await assertSucceeds(
-    foliosCol.doc("folio_01").update({
-      status: "APROBADO",
-      updatedAt: updated,
-    })
-  );
-
-  // Reject mutating immutable folioNumber
-  await assertFails(
-    foliosCol.doc("folio_01").update({
-      folioNumber: "EV-2026-9999",
-      status: "APROBADO",
-      updatedAt: updated,
-    })
-  );
-
-  // Reject negative amount
-  await assertFails(
-    foliosCol.doc("folio_02").set({
-      userId: ALICE_UID,
-      folioNumber: "EV-2026-0002",
-      title: "Monto negativo",
+      title: "Evidencia campo",
       category: "Operaciones",
-      amount: -50,
+      amount: 500,
       status: "PENDIENTE",
-      createdAt: created,
-      updatedAt: created,
+      createdBy: EMP_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ws(empDb).collection("folios").doc("f1").update({
+      status: "EN_REVISION",
+      updatedAt: later,
+    })
+  );
+
+  // Cannot delete folios, modify employees, or modify allowlist
+  await assertFails(ws(empDb).collection("folios").doc("f1").delete());
+  await assertFails(
+    ws(empDb).collection("employees").doc("emp_2").set({
+      code: "EMP-002",
+      fullName: "Fake",
+      roleTitle: "Op",
+      department: "Ops",
+      active: true,
+      createdBy: EMP_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    ws(empDb).collection("allowedEmails").doc(STRANGER_EMAIL).set({
+      email: STRANGER_EMAIL,
+      fullName: "Friend",
+      accessRole: "OPERADOR",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
     })
   );
 });
 
-// --- DirectoryUsers ---
-test("DirectoryUsers: owner CRUD with hashed credentials succeeds, invalid role fails", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const created = new Date(Date.now() - 10000);
-
-  const usersCol = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("directoryUsers");
+test("Suspended employee (active=false) loses access immediately", async () => {
+  const adminDb = adminCtx();
+  const empDb = empCtx();
+  const now = new Date(Date.now() - 5000);
+  const later = new Date(Date.now() - 1000);
 
   await assertSucceeds(
-    usersCol.doc("dir_01").set({
-      userId: ALICE_UID,
-      fullName: "Laura Sánchez",
-      username: "laura.s",
-      email: "laura@evasoft.mx",
-      accessRole: "SUPERVISOR",
-      department: "Operaciones",
-      passwordHash: "c".repeat(64),
-      passwordSalt: "d".repeat(32),
-      active: true,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  await assertFails(
-    usersCol.doc("dir_02").set({
-      userId: ALICE_UID,
-      fullName: "Rol inválido",
-      email: "x@evasoft.mx",
-      accessRole: "ROOT_HACKER",
-      department: "TI",
-      active: true,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  await assertFails(
-    usersCol.doc("dir_03").set({
-      userId: ALICE_UID,
-      fullName: "Hash gigante",
-      email: "y@evasoft.mx",
+    ws(adminDb).collection("allowedEmails").doc(EMP_EMAIL).set({
+      email: EMP_EMAIL,
+      fullName: "Carlos Méndez",
       accessRole: "OPERADOR",
-      department: "Operaciones",
-      passwordHash: "x".repeat(300),
       active: true,
-      createdAt: created,
-      updatedAt: created,
+      createdAt: now,
+      updatedAt: now,
     })
   );
+  await assertSucceeds(ws(empDb).collection("folios").get());
+
+  // Suspend employee
+  await assertSucceeds(
+    ws(adminDb).collection("allowedEmails").doc(EMP_EMAIL).update({
+      active: false,
+      updatedAt: later,
+    })
+  );
+
+  await assertFails(ws(empDb).collection("folios").get());
+  await assertFails(ws(empDb).collection("employees").get());
+  await assertFails(ws(empDb).collection("goals").get());
 });

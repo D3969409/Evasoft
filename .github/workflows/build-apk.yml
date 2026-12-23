@@ -46,8 +46,9 @@ jobs:
           SECRET_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$SECRET_KEYSTORE" ]; then
-            if ! printf '%s' "$SECRET_KEYSTORE" | tr -d '[:space:]' | base64 -d > debug.keystore; then
-              echo "::error::El secreto DEBUG_KEYSTORE_BASE64 no tiene un formato base64 válido. Vuelve a copiar el contenido completo de debug.keystore.base64."
+            CLEAN_KEYSTORE="$(printf '%s' "$SECRET_KEYSTORE" | tr -d '[:space:]')"
+            if ! printf '%s' "$CLEAN_KEYSTORE" | base64 -d > debug.keystore; then
+              echo "::error::El secreto DEBUG_KEYSTORE_BASE64 no es base64 válido (longitud sin espacios: ${#CLEAN_KEYSTORE}, se esperan 3536 caracteres). Vuelve a copiar el archivo debug.keystore.base64 completo."
               exit 1
             fi
             echo "debug.keystore restaurado desde GitHub Secrets."

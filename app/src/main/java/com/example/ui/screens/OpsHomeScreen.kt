@@ -92,6 +92,7 @@ fun OpsHomeScreen(
     learningCompleted: Int,
     learningTotal: Int,
     formsCount: Int,
+    pendingApprovalsCount: Int = 0,
     onOpenModule: (AppModule) -> Unit,
     onOpenForms: () -> Unit,
     onOpenFolios: () -> Unit,
@@ -141,6 +142,17 @@ fun OpsHomeScreen(
                     AppModule.GERENCIA_ESTADISTICAS, "Ventas y Costos",
                     "Unidades juntas y separadas", Icons.Rounded.Assessment,
                     MaterialTheme.colorScheme.primary, "tile_estadisticas", { onOpenModule(AppModule.GERENCIA_ESTADISTICAS) }
+                )
+            )
+        }
+
+        if (session.canApproveDocuments) {
+            add(
+                ModuleTile(
+                    AppModule.APROBACIONES, "Aprobaciones",
+                    if (pendingApprovalsCount > 0) "$pendingApprovalsCount por revisar y autorizar" else "Sin pendientes por aprobar",
+                    Icons.Rounded.FactCheck,
+                    MaterialTheme.colorScheme.error, "tile_aprobaciones", { onOpenModule(AppModule.APROBACIONES) }
                 )
             )
         }

@@ -220,6 +220,10 @@ class OpsRepository(
                 "updatedAt" to ts
             )
             cut.notes?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["notes"] = it.take(1000) }
+            payload["approvalStatus"] = cut.parsedApprovalStatus.name
+            cut.submittedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["submittedBy"] = it.take(100) }
+            cut.approvedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvedBy"] = it.take(100) }
+            cut.approvalNote?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvalNote"] = it.take(500) }
             if (cut.id.isBlank()) {
                 payload["createdBy"] = uid
                 payload["createdAt"] = ts
@@ -259,6 +263,10 @@ class OpsRepository(
                 "updatedAt" to ts
             )
             card.withdrawalsNotes?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["withdrawalsNotes"] = it.take(1000) }
+            payload["approvalStatus"] = card.parsedApprovalStatus.name
+            card.submittedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["submittedBy"] = it.take(100) }
+            card.approvedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvedBy"] = it.take(100) }
+            card.approvalNote?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvalNote"] = it.take(500) }
             if (card.id.isBlank()) {
                 payload["createdBy"] = uid
                 payload["createdAt"] = ts
@@ -298,6 +306,10 @@ class OpsRepository(
                 "updatedAt" to ts
             )
             order.observations?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["observations"] = it.take(1500) }
+            payload["approvalStatus"] = order.parsedApprovalStatus.name
+            order.submittedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["submittedBy"] = it.take(100) }
+            order.approvedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvedBy"] = it.take(100) }
+            order.approvalNote?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvalNote"] = it.take(500) }
             if (order.id.isBlank()) {
                 payload["createdBy"] = uid
                 payload["createdAt"] = ts
@@ -360,12 +372,17 @@ class OpsRepository(
                 "type" to checklist.parsedType.name,
                 "date" to checklist.date.ifBlank { todayStr() }.take(20),
                 "checkedItems" to checklist.checkedItems,
+                "evidencePhotos" to checklist.evidencePhotos.entries.take(10).associate { (k, v) -> k.take(60) to v },
                 "completedBy" to checklist.completedBy.trim().take(100),
+                "approvalStatus" to checklist.parsedApprovalStatus.name,
                 "updatedAt" to ts
             )
             checklist.notes?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["notes"] = it.take(1000) }
             checklist.dayLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["dayLabel"] = it.take(30) }
             checklist.reviewedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["reviewedBy"] = it.take(100) }
+            checklist.submittedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["submittedBy"] = it.take(100) }
+            checklist.approvedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvedBy"] = it.take(100) }
+            checklist.approvalNote?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvalNote"] = it.take(500) }
             if (checklist.id.isBlank()) {
                 payload["createdBy"] = uid
                 payload["createdAt"] = ts
@@ -405,6 +422,10 @@ class OpsRepository(
                 "updatedAt" to ts
             )
             visit.summary?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["summary"] = it.take(1500) }
+            payload["approvalStatus"] = visit.parsedApprovalStatus.name
+            visit.submittedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["submittedBy"] = it.take(100) }
+            visit.approvedBy?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvedBy"] = it.take(100) }
+            visit.approvalNote?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["approvalNote"] = it.take(500) }
             if (visit.id.isBlank()) {
                 payload["createdBy"] = uid
                 payload["createdAt"] = ts
@@ -417,6 +438,54 @@ class OpsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Unified Approval Workflow (Submit / Approve / Reject) ---
+    suspend fun updateDocumentApproval(
+        collectionName: String,
+        docId: String,
+        status: ApprovalStatus,
+        actorName: String,
+        note: String?
+    ): Result<Unit> {
+        val docRef = workspaceRef.collection(collectionName).document(docId)
+        return try {
+            val cleanActor = actorName.trim().ifBlank { "Usuario" }.take(100)
+            val updates = mutableMapOf<String, Any>(
+                "approvalStatus" to status.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            when (status) {
+                ApprovalStatus.ENVIADO -> updates["submittedBy"] = cleanActor
+                ApprovalStatus.APROBADO, ApprovalStatus.RECHAZADO -> updates["approvedBy"] = cleanActor
+                ApprovalStatus.BORRADOR -> Unit
+            }
+            val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+            if (cleanNote != null) {
+                updates["approvalNote"] = cleanNote
+            }
+            // Keep legacy FormRecord status in sync for backwards compatibility
+            if (collectionName == "formRecords") {
+                updates["status"] = when (status) {
+                    ApprovalStatus.BORRADOR -> FormStatus.BORRADOR.name
+                    ApprovalStatus.ENVIADO -> FormStatus.ENVIADO.name
+                    ApprovalStatus.APROBADO -> FormStatus.APROBADO.name
+                    ApprovalStatus.RECHAZADO -> FormStatus.OBSERVADO.name
+                }
+            }
+            // Keep CEDIS status aligned when approved
+            if (collectionName == "cedisOrders" && status == ApprovalStatus.APROBADO) {
+                updates["status"] = CedisOrderStatus.AUTORIZADO.name
+                updates["authorizedBy"] = cleanActor
+            }
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }

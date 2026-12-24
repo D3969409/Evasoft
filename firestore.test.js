@@ -809,5 +809,87 @@ test("4-tier RBAC enforces Dirección, Gerencia, Jefatura, and Cocina permission
   );
 });
 
+test("Checklist photo evidence and Dirección / Gerencia Administrativa approval workflow", async () => {
+  const direccionDb = testEnv.authenticatedContext("uid_dir", { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const gAdminDb = testEnv.authenticatedContext("uid_gadm", { email: "gadmin@grupoevasoft.mx", email_verified: true }).firestore();
+  const gOpsDb = testEnv.authenticatedContext("uid_gops", { email: "gops@grupoevasoft.mx", email_verified: true }).firestore();
+  const cocinaDb = testEnv.authenticatedContext("uid_coc", { email: "coc@grupoevasoft.mx", email_verified: true }).firestore();
+  const now = new Date(Date.now() - 5000);
+  const later = new Date(Date.now() - 1000);
+
+  await assertSucceeds(ws(direccionDb).collection("allowedEmails").doc("gadmin@grupoevasoft.mx").set({
+    email: "gadmin@grupoevasoft.mx", fullName: "Ana Admin", accessRole: "ADMIN", jobPosition: "GERENTE_ADMINISTRATIVO", unitId: "TODAS", active: true, createdAt: now, updatedAt: now,
+  }));
+  await assertSucceeds(ws(direccionDb).collection("allowedEmails").doc("gops@grupoevasoft.mx").set({
+    email: "gops@grupoevasoft.mx", fullName: "Karla Ops", accessRole: "ADMIN", jobPosition: "GERENTE_OPERACIONES", unitId: "TODAS", active: true, createdAt: now, updatedAt: now,
+  }));
+  await assertSucceeds(ws(direccionDb).collection("allowedEmails").doc("coc@grupoevasoft.mx").set({
+    email: "coc@grupoevasoft.mx", fullName: "Erick Cocina", accessRole: "OPERADOR", jobPosition: "COCINERO", unitId: "dk_box", active: true, createdAt: now, updatedAt: now,
+  }));
+
+  // Cocina creates checklist with photo evidence and sends for approval (ENVIADO)
+  await assertSucceeds(ws(cocinaDb).collection("shiftChecklists").doc("chk_ev_1").set({
+    unitId: "dk_box",
+    type: "INTERMEDIO",
+    date: "2026-12-23",
+    checkedItems: { int_01: true },
+    evidencePhotos: { "4:00 PM": "data_base64_stub" },
+    completedBy: "Erick Cocina",
+    approvalStatus: "ENVIADO",
+    submittedBy: "Erick Cocina",
+    createdBy: "uid_coc",
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  // Cocina cannot self-approve
+  await assertFails(ws(cocinaDb).collection("shiftChecklists").doc("chk_ev_1").update({
+    approvalStatus: "APROBADO",
+    approvedBy: "Erick Cocina",
+    updatedAt: later,
+  }));
+
+  // Gerente de Operaciones cannot approve (only Dirección or Gerente Administrativo)
+  await assertFails(ws(gOpsDb).collection("shiftChecklists").doc("chk_ev_1").update({
+    approvalStatus: "APROBADO",
+    approvedBy: "Karla Ops",
+    updatedAt: later,
+  }));
+
+  // Gerente Administrativo CAN approve
+  await assertSucceeds(ws(gAdminDb).collection("shiftChecklists").doc("chk_ev_1").update({
+    approvalStatus: "APROBADO",
+    approvedBy: "Ana Admin",
+    approvalNote: "Evidencias completas",
+    updatedAt: later,
+  }));
+
+  // FormRecord create & Dirección approve works
+  await assertSucceeds(ws(cocinaDb).collection("formRecords").doc("frm_1").set({
+    templateType: "BITACORA_DIARIA",
+    folioCode: "BIT-2026-1001",
+    title: "Bitácora turno",
+    department: "Cocina",
+    preparedBy: "Erick Cocina",
+    recordDate: "2026-12-23",
+    status: "ENVIADO",
+    fields: { turno: "Matutino" },
+    checklistStates: { item1: true },
+    signatureConfirmed: true,
+    approvalStatus: "ENVIADO",
+    submittedBy: "Erick Cocina",
+    createdBy: "uid_coc",
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await assertSucceeds(ws(direccionDb).collection("formRecords").doc("frm_1").update({
+    status: "APROBADO",
+    approvalStatus: "APROBADO",
+    approvedBy: "Dirección General",
+    approvalNote: "OK",
+    updatedAt: later,
+  }));
+});
+
 
 

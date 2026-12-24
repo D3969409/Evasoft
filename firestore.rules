@@ -49,6 +49,14 @@ service cloud.firestore {
       return memberData().get('unitId', 'dk_box');
     }
 
+    function memberJobPosition() {
+      return memberData().get('jobPosition', 'COCINERO');
+    }
+
+    function isApprover() {
+      return isDireccion() || (isAuthorizedEmployee() && memberJobPosition() == 'GERENTE_ADMINISTRATIVO');
+    }
+
     function isGerenciaOrAbove() {
       return isDireccion() || (isAuthorizedEmployee() && memberRole() == 'ADMIN');
     }
@@ -124,6 +132,24 @@ service cloud.firestore {
 
     function isValidFolioStatus(status) {
       return status is string && status in ['PENDIENTE', 'EN_REVISION', 'APROBADO', 'RECHAZADO'];
+    }
+
+    function isValidApprovalFields(data) {
+      return (!('approvalStatus' in data) || (data.approvalStatus is string && data.approvalStatus in ['BORRADOR', 'ENVIADO', 'APROBADO', 'RECHAZADO'])) &&
+        isValidOptionalString(data, 'submittedBy', 100) &&
+        isValidOptionalString(data, 'approvedBy', 100) &&
+        isValidOptionalString(data, 'approvalNote', 500);
+    }
+
+    function canSetApprovalOnCreate(data) {
+      return isApprover() || !('approvalStatus' in data) || data.approvalStatus in ['BORRADOR', 'ENVIADO'];
+    }
+
+    function canChangeApprovalOnUpdate(newData, oldData) {
+      return isApprover() ||
+        !('approvalStatus' in newData) ||
+        newData.approvalStatus == oldData.get('approvalStatus', 'BORRADOR') ||
+        newData.approvalStatus in ['BORRADOR', 'ENVIADO'];
     }
 
     function isValidFormTemplate(template) {
@@ -246,6 +272,7 @@ service cloud.firestore {
         data.checklistStates is map && data.checklistStates.size() <= 25 &&
         isValidOptionalString(data, 'observations', 1000) &&
         data.signatureConfirmed is bool &&
+        isValidApprovalFields(data) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -311,6 +338,7 @@ service cloud.firestore {
         data.deliveredBy is string && data.deliveredBy.size() <= 100 &&
         data.receivedBy is string && data.receivedBy.size() <= 100 &&
         isValidOptionalString(data, 'notes', 1000) &&
+        isValidApprovalFields(data) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -327,6 +355,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'withdrawalsNotes', 1000) &&
         data.deliveredBy is string && data.deliveredBy.size() <= 100 &&
         data.receivedBy is string && data.receivedBy.size() <= 100 &&
+        isValidApprovalFields(data) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -345,6 +374,7 @@ service cloud.firestore {
         data.requestedBy is string && data.requestedBy.size() <= 100 &&
         data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
         data.authorizedBy is string && data.authorizedBy.size() <= 100 &&
+        isValidApprovalFields(data) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -370,9 +400,11 @@ service cloud.firestore {
         data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
         isValidOptionalString(data, 'dayLabel', 30) &&
         data.checkedItems is map && data.checkedItems.size() <= 100 &&
+        (!('evidencePhotos' in data) || (data.evidencePhotos is map && data.evidencePhotos.size() <= 10)) &&
         isValidOptionalString(data, 'notes', 1000) &&
         data.completedBy is string && data.completedBy.size() <= 100 &&
         isValidOptionalString(data, 'reviewedBy', 100) &&
+        isValidApprovalFields(data) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -388,6 +420,7 @@ service cloud.firestore {
         data.itemPhotos is map && data.itemPhotos.size() <= 30 &&
         data.overallScorePct is number && data.overallScorePct >= 0 && data.overallScorePct <= 100 &&
         isValidOptionalString(data, 'summary', 1500) &&
+        isValidApprovalFields(data) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -592,20 +625,22 @@ service cloud.firestore {
         allow create: if isWorkspaceMember() &&
           isValidId(formRecordId) &&
           incoming().keys().hasAll(['templateType', 'folioCode', 'title', 'department', 'preparedBy', 'recordDate', 'status', 'fields', 'checklistStates', 'signatureConfirmed', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['templateType', 'folioCode', 'title', 'department', 'preparedBy', 'recordDate', 'status', 'fields', 'checklistStates', 'observations', 'signatureConfirmed', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['templateType', 'folioCode', 'title', 'department', 'preparedBy', 'recordDate', 'status', 'fields', 'checklistStates', 'observations', 'signatureConfirmed', 'approvalStatus', 'submittedBy', 'approvedBy', 'approvalNote', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().createdBy == request.auth.uid &&
+          canSetApprovalOnCreate(incoming()) &&
           isValidFormRecord(incoming());
 
         allow update: if isWorkspaceMember() &&
           isValidId(formRecordId) &&
           isValidFormRecord(incoming()) &&
+          canChangeApprovalOnUpdate(incoming(), existing()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().folioCode == existing().folioCode &&
           incoming().templateType == existing().templateType &&
           incoming().createdAt == existing().createdAt &&
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'department', 'preparedBy', 'recordDate', 'status', 'fields', 'checklistStates', 'observations', 'signatureConfirmed', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'department', 'preparedBy', 'recordDate', 'status', 'fields', 'checklistStates', 'observations', 'signatureConfirmed', 'approvalStatus', 'submittedBy', 'approvedBy', 'approvalNote', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvalStatus', 'submittedBy', 'approvedBy', 'approvalNote', 'updatedAt'])
           );
 
         allow delete: if isDireccion() && isValidId(formRecordId);
@@ -682,6 +717,7 @@ service cloud.firestore {
           isValidId(cutId) &&
           canWriteUnitDoc(incoming().unitId) &&
           incoming().createdBy == request.auth.uid &&
+          canSetApprovalOnCreate(incoming()) &&
           isValidDailyCut(incoming());
 
         allow update: if isJefaturaOrAbove() &&
@@ -690,6 +726,7 @@ service cloud.firestore {
           incoming().unitId == existing().unitId &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
+          canChangeApprovalOnUpdate(incoming(), existing()) &&
           isValidDailyCut(incoming());
 
         allow delete: if isDireccion() && isValidId(cutId);
@@ -704,6 +741,7 @@ service cloud.firestore {
           isValidId(cardId) &&
           canWriteUnitDoc(incoming().unitId) &&
           incoming().createdBy == request.auth.uid &&
+          canSetApprovalOnCreate(incoming()) &&
           isValidPreliminaryCut(incoming());
 
         allow update: if isWorkspaceMember() &&
@@ -712,6 +750,7 @@ service cloud.firestore {
           incoming().unitId == existing().unitId &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
+          canChangeApprovalOnUpdate(incoming(), existing()) &&
           isValidPreliminaryCut(incoming());
 
         allow delete: if isDireccion() && isValidId(cardId);
@@ -726,6 +765,7 @@ service cloud.firestore {
           isValidId(orderId) &&
           canWriteUnitDoc(incoming().unitId) &&
           incoming().createdBy == request.auth.uid &&
+          canSetApprovalOnCreate(incoming()) &&
           isValidCedisOrder(incoming());
 
         allow update: if isWorkspaceMember() &&
@@ -734,6 +774,7 @@ service cloud.firestore {
           incoming().unitId == existing().unitId &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
+          canChangeApprovalOnUpdate(incoming(), existing()) &&
           isValidCedisOrder(incoming());
 
         allow delete: if isDireccion() && isValidId(orderId);
@@ -768,6 +809,7 @@ service cloud.firestore {
           isValidId(checklistId) &&
           canWriteUnitDoc(incoming().unitId) &&
           incoming().createdBy == request.auth.uid &&
+          canSetApprovalOnCreate(incoming()) &&
           isValidShiftChecklist(incoming());
 
         allow update: if isWorkspaceMember() &&
@@ -776,6 +818,7 @@ service cloud.firestore {
           incoming().unitId == existing().unitId &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
+          canChangeApprovalOnUpdate(incoming(), existing()) &&
           isValidShiftChecklist(incoming());
 
         allow delete: if isDireccion() && isValidId(checklistId);
@@ -789,12 +832,14 @@ service cloud.firestore {
         allow create: if isGerenciaOrAbove() &&
           isValidId(visitId) &&
           incoming().createdBy == request.auth.uid &&
+          canSetApprovalOnCreate(incoming()) &&
           isValidSupervisionVisit(incoming());
 
         allow update: if isGerenciaOrAbove() &&
           isValidId(visitId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
+          canChangeApprovalOnUpdate(incoming(), existing()) &&
           isValidSupervisionVisit(incoming());
 
         allow delete: if isDireccion() && isValidId(visitId);

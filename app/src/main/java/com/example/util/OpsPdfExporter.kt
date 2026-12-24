@@ -469,10 +469,37 @@ object OpsPdfExporter {
             // Observations
             val obsText = checklist.notes?.takeIf { it.isNotBlank() } ?: "Sin observaciones registradas."
             val obsLines = wrapText(obsText, rP, contentW - 12f)
-            ensure(26f + obsLines.size * 11f + 60f)
+            ensure(26f + obsLines.size * 11f + 24f)
             c.drawText(tmpl.notesLabel.uppercase(), m, y, sP); y += 13f
             obsLines.forEach { ln -> c.drawText(ln, m + 4f, y, rP); y += 11f }
-            y += 28f
+            y += 12f
+
+            // Photo evidences if any
+            if (checklist.evidencePhotos.isNotEmpty()) {
+                ensure(110f)
+                c.drawText("EVIDENCIAS FOTOGRÁFICAS (${checklist.evidencePhotos.size})", m, y, sP); y += 12f
+                var px = m
+                val thumb = 82f
+                checklist.evidencePhotos.forEach { (label, b64) ->
+                    val bmp = ImageCompressor.decodeBase64ToBitmap(b64)
+                    if (bmp != null) {
+                        if (px + thumb > w - m) {
+                            px = m; y += thumb + 18f; ensure(thumb + 20f)
+                        }
+                        val dst = android.graphics.RectF(px, y, px + thumb, y + thumb)
+                        c.drawBitmap(bmp, null, dst, null)
+                        c.drawText(label.take(14), px, y + thumb + 10f, detP)
+                        px += thumb + 10f
+                    }
+                }
+                y += thumb + 22f
+            }
+
+            // Approval status note
+            val statusLine = "Estatus de aprobación: ${checklist.parsedApprovalStatus.label}" +
+                (checklist.approvedBy?.takeIf { it.isNotBlank() }?.let { " • Por: $it" }.orEmpty())
+            ensure(68f)
+            c.drawText(statusLine, m, y, bP); y += 22f
 
             // Signatures
             c.drawLine(m, y, m + 215f, y, lP)

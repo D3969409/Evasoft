@@ -72,7 +72,9 @@ import com.example.data.WorkplaceRepository
 import com.example.ui.EvasoftViewModel
 import com.example.ui.OpsViewModel
 import com.example.ui.components.LoadingStateView
+import com.example.data.ApprovalStatus
 import com.example.ui.screens.AccessDeniedScreen
+import com.example.ui.screens.AprobacionesScreen
 import com.example.ui.screens.AprendizajeScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CedisOrderScreen
@@ -116,6 +118,7 @@ enum class EvasoftDestination(
     FOLIOS("Folios", "Folios y Evidencias", Icons.AutoMirrored.Rounded.Assignment, Icons.AutoMirrored.Outlined.Assignment, false),
     GOALS("Metas", "Metas y KPIs", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.JEFATURA),
     TEAM("Equipo", "Personal y Accesos", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.DIRECCION),
+    APROBACIONES("Aprobaciones", "Bandeja de Aprobaciones", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.GERENCIA),
     CLOUD("Nube", "Nube y Reportes", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.GERENCIA)
 }
 
@@ -239,8 +242,17 @@ private fun EvasoftAppShell(userUid: String) {
                 BackHandler { currentDest = EvasoftDestination.HOME }
             }
 
+            val pendingApprovalsCount = dailyCuts.count { it.parsedApprovalStatus == ApprovalStatus.ENVIADO } +
+                preliminaryCuts.count { it.parsedApprovalStatus == ApprovalStatus.ENVIADO } +
+                cedisOrders.count { it.parsedApprovalStatus == ApprovalStatus.ENVIADO } +
+                shiftChecklists.count { it.parsedApprovalStatus == ApprovalStatus.ENVIADO } +
+                supervisionVisits.count { it.parsedApprovalStatus == ApprovalStatus.ENVIADO } +
+                forms.count { it.parsedApprovalStatus == ApprovalStatus.ENVIADO }
+
             val openModule: (AppModule) -> Unit = { mod ->
-                if (session.accessLevel.canAccess(mod.minLevel)) {
+                val allowed = if (mod == AppModule.APROBACIONES) session.canApproveDocuments
+                else session.accessLevel.canAccess(mod.minLevel)
+                if (allowed) {
                     currentDest = when (mod) {
                         AppModule.DIRECCION_INFORMES -> EvasoftDestination.DIRECCION
                         AppModule.GERENCIA_ESTADISTICAS -> EvasoftDestination.GERENCIA_STATS
@@ -252,6 +264,7 @@ private fun EvasoftAppShell(userUid: String) {
                         AppModule.TAREAS -> EvasoftDestination.TAREAS
                         AppModule.PEDIDO_CEDIS -> EvasoftDestination.CEDIS
                         AppModule.APRENDIZAJE -> EvasoftDestination.LEARN
+                        AppModule.APROBACIONES -> EvasoftDestination.APROBACIONES
                         AppModule.EQUIPO -> EvasoftDestination.TEAM
                         AppModule.NUBE -> EvasoftDestination.CLOUD
                     }
@@ -321,7 +334,11 @@ private fun EvasoftAppShell(userUid: String) {
 
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                             val mod = Modifier.widthIn(max = 860.dp)
-                            val safeDest = if (session.accessLevel.canAccess(currentDest.minLevel)) currentDest else EvasoftDestination.HOME
+                            val safeDest = when {
+                                currentDest == EvasoftDestination.APROBACIONES && !session.canApproveDocuments -> EvasoftDestination.HOME
+                                session.accessLevel.canAccess(currentDest.minLevel) -> currentDest
+                                else -> EvasoftDestination.HOME
+                            }
 
                             when (safeDest) {
                                 EvasoftDestination.HOME -> OpsHomeScreen(
@@ -337,6 +354,7 @@ private fun EvasoftAppShell(userUid: String) {
                                     learningCompleted = myCompletedModules,
                                     learningTotal = modules.size,
                                     formsCount = forms.size,
+                                    pendingApprovalsCount = pendingApprovalsCount,
                                     onOpenModule = openModule,
                                     onOpenForms = { currentDest = EvasoftDestination.FORMS },
                                     onOpenFolios = { currentDest = EvasoftDestination.FOLIOS },
@@ -366,6 +384,8 @@ private fun EvasoftAppShell(userUid: String) {
                                     isBusy = isBusy,
                                     onSaveDailyCut = opsViewModel::saveDailyCut,
                                     onSavePreliminaryCut = opsViewModel::savePreliminaryCut,
+                                    onSubmitDailyCut = { opsViewModel.submitForApproval("dailyCuts", it.id, session.displayName, it.folioCode) },
+                                    onSubmitPrelimCut = { opsViewModel.submitForApproval("preliminaryCuts", it.id, session.displayName, it.folioCode) },
                                     onExportDailyPdf = { cut, uName -> opsViewModel.exportDailyCutPdf(context, cut, uName) },
                                     onExportPrelimPdf = { card, uName -> opsViewModel.exportPreliminaryPdf(context, card, uName) },
                                     modifier = mod
@@ -377,6 +397,7 @@ private fun EvasoftAppShell(userUid: String) {
                                     orders = cedisOrders,
                                     isBusy = isBusy,
                                     onSaveOrder = opsViewModel::saveCedisOrder,
+                                    onSubmitOrder = { opsViewModel.submitForApproval("cedisOrders", it.id, session.displayName, it.folioCode) },
                                     onExportPdf = { order, uName -> opsViewModel.exportCedisPdf(context, order, uName) },
                                     modifier = mod
                                 )
@@ -387,6 +408,7 @@ private fun EvasoftAppShell(userUid: String) {
                                     checklists = shiftChecklists,
                                     isBusy = isBusy,
                                     onSaveChecklist = opsViewModel::saveShiftChecklist,
+                                    onSubmitForApproval = { opsViewModel.submitForApproval("shiftChecklists", it.id, session.displayName, "Checklist ${it.parsedType.label}") },
                                     onExportPdf = { chk, uName -> opsViewModel.exportShiftChecklistPdf(context, chk, uName) },
                                     modifier = mod
                                 )
@@ -395,7 +417,28 @@ private fun EvasoftAppShell(userUid: String) {
                                     session = session,
                                     units = units,
                                     visits = supervisionVisits,
+                                    isBusy = isBusy,
                                     onSaveVisit = opsViewModel::saveSupervisionVisit,
+                                    onSubmitVisit = { opsViewModel.submitForApproval("supervisionVisits", it.id, session.displayName, "Visita de supervisión") },
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.APROBACIONES -> AprobacionesScreen(
+                                    session = session,
+                                    units = units,
+                                    dailyCuts = dailyCuts,
+                                    preliminaryCuts = preliminaryCuts,
+                                    cedisOrders = cedisOrders,
+                                    checklists = shiftChecklists,
+                                    supervisionVisits = supervisionVisits,
+                                    formRecords = forms,
+                                    isBusy = isBusy,
+                                    onDecide = { col, id, approved, note -> opsViewModel.decideApproval(col, id, approved, session.displayName, note) },
+                                    onExportDailyPdf = { cut, uName -> opsViewModel.exportDailyCutPdf(context, cut, uName) },
+                                    onExportPrelimPdf = { card, uName -> opsViewModel.exportPreliminaryPdf(context, card, uName) },
+                                    onExportCedisPdf = { order, uName -> opsViewModel.exportCedisPdf(context, order, uName) },
+                                    onExportChecklistPdf = { chk, uName -> opsViewModel.exportShiftChecklistPdf(context, chk, uName) },
+                                    onExportFormPdf = { viewModel.exportFormPdf(context, it, shareAfter = true) },
                                     modifier = mod
                                 )
 
@@ -436,11 +479,13 @@ private fun EvasoftAppShell(userUid: String) {
                                 EvasoftDestination.FORMS -> FormatosScreen(
                                     currentUserName = session.displayName,
                                     isSuperAdmin = session.isSuperAdmin,
+                                    canApprove = session.canApproveDocuments,
                                     formRecordsState = formRecordsState,
                                     employees = employees,
                                     isBusy = isBusy,
                                     onSaveFormRecord = viewModel::saveFormRecord,
                                     onUpdateStatus = viewModel::updateFormStatus,
+                                    onSubmitForApproval = { opsViewModel.submitForApproval("formRecords", it.id, session.displayName, it.folioCode) },
                                     onDeleteForm = viewModel::deleteFormRecord,
                                     onExportFormPdf = { viewModel.exportFormPdf(context, it, shareAfter = true) },
                                     modifier = mod

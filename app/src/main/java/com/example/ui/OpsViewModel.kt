@@ -258,6 +258,57 @@ class OpsViewModel(
         }
     }
 
+    fun submitForApproval(
+        collectionName: String,
+        docId: String,
+        actorName: String,
+        label: String = "Documento"
+    ) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                opsRepository.updateDocumentApproval(
+                    collectionName = collectionName,
+                    docId = docId,
+                    status = com.example.data.ApprovalStatus.ENVIADO,
+                    actorName = actorName,
+                    note = null
+                ).onSuccess {
+                    _messages.emit("$label enviado a Dirección / Gerencia Administrativa.")
+                }.onFailure {
+                    _messages.emit("No se pudo enviar: ${it.localizedMessage}")
+                }
+            } finally { _busy.value = false }
+        }
+    }
+
+    fun decideApproval(
+        collectionName: String,
+        docId: String,
+        approved: Boolean,
+        actorName: String,
+        note: String?
+    ) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val targetStatus = if (approved) com.example.data.ApprovalStatus.APROBADO
+                else com.example.data.ApprovalStatus.RECHAZADO
+                opsRepository.updateDocumentApproval(
+                    collectionName = collectionName,
+                    docId = docId,
+                    status = targetStatus,
+                    actorName = actorName,
+                    note = note
+                ).onSuccess {
+                    _messages.emit(if (approved) "Documento aprobado." else "Documento rechazado con observación.")
+                }.onFailure {
+                    _messages.emit("No se pudo actualizar: ${it.localizedMessage}")
+                }
+            } finally { _busy.value = false }
+        }
+    }
+
     private companion object {
         const val TAG = "OpsVM"
     }

@@ -60,6 +60,8 @@ import com.example.data.DailyValuesCut
 import com.example.data.DefaultOrgCatalog
 import com.example.data.FinanceEngine
 import com.example.data.SalesChannel
+import com.example.ui.components.ApprovalFooterRow
+import com.example.ui.components.ApprovalStatusBadge
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.formatMxn
@@ -73,6 +75,8 @@ fun CortesCajaScreen(
     isBusy: Boolean,
     onSaveDailyCut: (DailyValuesCut) -> Unit,
     onSavePreliminaryCut: (CashPreliminaryCard) -> Unit,
+    onSubmitDailyCut: (DailyValuesCut) -> Unit = {},
+    onSubmitPrelimCut: (CashPreliminaryCard) -> Unit = {},
     onExportDailyPdf: (DailyValuesCut, String) -> Unit,
     onExportPrelimPdf: (CashPreliminaryCard, String) -> Unit,
     modifier: Modifier = Modifier
@@ -153,7 +157,15 @@ fun CortesCajaScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         StatusBadge("Voucher ${formatMxn(cut.digitalVoucherTotal)}", MaterialTheme.colorScheme.primary)
                                         StatusBadge("Efectivo ${formatMxn(cut.cashReceivedTotal)}", MaterialTheme.colorScheme.secondary)
+                                        ApprovalStatusBadge(cut.parsedApprovalStatus)
                                     }
+                                    ApprovalFooterRow(
+                                        status = cut.parsedApprovalStatus,
+                                        approvedBy = cut.approvedBy,
+                                        approvalNote = cut.approvalNote,
+                                        isBusy = isBusy,
+                                        onSendForApproval = { onSubmitDailyCut(cut) }
+                                    )
                                 }
                             }
                         }
@@ -183,7 +195,17 @@ fun CortesCajaScreen(
                                         }
                                     }
                                     Text("Apertura: ${formatMxn(card.openingCash)}  •  Entregado: ${formatMxn(card.closingCashDelivered)}", style = MaterialTheme.typography.bodyMedium)
-                                    Text("Entrega: ${card.deliveredBy}  |  Recibe: ${card.receivedBy}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Entrega: ${card.deliveredBy}  |  Recibe: ${card.receivedBy}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                        ApprovalStatusBadge(card.parsedApprovalStatus)
+                                    }
+                                    ApprovalFooterRow(
+                                        status = card.parsedApprovalStatus,
+                                        approvedBy = card.approvedBy,
+                                        approvalNote = card.approvalNote,
+                                        isBusy = isBusy,
+                                        onSendForApproval = { onSubmitPrelimCut(card) }
+                                    )
                                 }
                             }
                         }

@@ -244,10 +244,16 @@ data class SupervisionVisit(
     val itemPhotos: Map<String, String> = emptyMap(),
     val overallScorePct: Int = 0,
     val summary: String? = null,
+    val approvalStatus: String = ApprovalStatus.BORRADOR.name,
+    val submittedBy: String? = null,
+    val approvedBy: String? = null,
+    val approvalNote: String? = null,
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val parsedApprovalStatus: ApprovalStatus get() = ApprovalStatus.fromRaw(approvalStatus)
+}
 
 // --- 7. Pre-nómina y Asistencias + Créditos y Consumos de Personal ---
 enum class AttendanceStatus(val label: String) {

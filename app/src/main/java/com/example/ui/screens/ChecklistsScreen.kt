@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,16 +22,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
@@ -38,6 +47,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -53,27 +63,38 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AccessLevel
 import com.example.data.ActiveMemberSession
+import com.example.data.ApprovalStatus
 import com.example.data.BusinessUnit
 import com.example.data.ChecklistSectionDef
 import com.example.data.DefaultOrgCatalog
 import com.example.data.FinanceEngine
 import com.example.data.ShiftChecklist
 import com.example.data.ShiftChecklistType
+import com.example.ui.components.ApprovalFooterRow
+import com.example.ui.components.ApprovalStatusBadge
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.StatusBadge
+import com.example.util.ImageCompressor
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private const val MAX_CHECKLIST_PHOTOS = 8
 
 @Composable
 fun ChecklistsScreen(
@@ -82,6 +103,7 @@ fun ChecklistsScreen(
     checklists: List<ShiftChecklist>,
     isBusy: Boolean = false,
     onSaveChecklist: (ShiftChecklist) -> Unit,
+    onSubmitForApproval: (ShiftChecklist) -> Unit = {},
     onExportPdf: (ShiftChecklist, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
@@ -140,7 +162,7 @@ fun ChecklistsScreen(
             if (filtered.isEmpty()) {
                 EmptyStateView(
                     title = "Sin checklists registrados",
-                    subtitle = "Usa los formatos oficiales de Apertura (8:00–4:50 pm), Intermedio (4:00–9:30 pm) y Cierre.",
+                    subtitle = "Usa los formatos oficiales de Apertura, Intermedio y Cierre con evidencias fotográficas.",
                     actionLabel = "Llenar checklist",
                     onAction = {
                         editingChecklist = null
@@ -175,7 +197,7 @@ fun ChecklistsScreen(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.Top
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -188,11 +210,14 @@ fun ChecklistsScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    StatusBadge(
-                                        text = "$done / $total",
-                                        color = if (isComplete) MaterialTheme.colorScheme.secondary
-                                        else MaterialTheme.colorScheme.tertiary
-                                    )
+                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        StatusBadge(
+                                            text = "$done / $total",
+                                            color = if (isComplete) MaterialTheme.colorScheme.secondary
+                                            else MaterialTheme.colorScheme.tertiary
+                                        )
+                                        ApprovalStatusBadge(status = chk.parsedApprovalStatus)
+                                    }
                                 }
 
                                 LinearProgressIndicator(
@@ -211,6 +236,50 @@ fun ChecklistsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+
+                                if (chk.evidencePhotos.isNotEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.PhotoLibrary,
+                                            contentDescription = "Evidencias fotográficas",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "${chk.evidencePhotos.size} foto(s) de evidencia",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        chk.evidencePhotos.forEach { (label, b64) ->
+                                            val bmp = remember(b64) { ImageCompressor.decodeBase64ToBitmap(b64) }
+                                            if (bmp != null) {
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Image(
+                                                        bitmap = bmp.asImageBitmap(),
+                                                        contentDescription = "Evidencia $label",
+                                                        modifier = Modifier
+                                                            .size(64.dp)
+                                                            .clip(RoundedCornerShape(8.dp)),
+                                                        contentScale = ContentScale.Crop
+                                                    )
+                                                    Text(
+                                                        text = label.take(12),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
                                 if (isReviewed) {
                                     Row(
@@ -263,7 +332,7 @@ fun ChecklistsScreen(
                                         ) {
                                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("Autorizar")
+                                            Text("Revisar")
                                         }
                                     }
                                     OutlinedButton(
@@ -275,6 +344,14 @@ fun ChecklistsScreen(
                                         Text("PDF")
                                     }
                                 }
+
+                                ApprovalFooterRow(
+                                    status = chk.parsedApprovalStatus,
+                                    approvedBy = chk.approvedBy,
+                                    approvalNote = chk.approvalNote,
+                                    isBusy = isBusy,
+                                    onSendForApproval = { onSubmitForApproval(chk) }
+                                )
                             }
                         }
                     }
@@ -323,7 +400,10 @@ private fun ShiftChecklistEditorSheet(
     onDismiss: () -> Unit,
     onSave: (ShiftChecklist) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     var unitId by remember(existing) { mutableStateOf(existing?.unitId ?: defaultUnitId) }
     var type by remember(existing) { mutableStateOf(existing?.parsedType ?: initialType) }
     var date by remember(existing) { mutableStateOf(existing?.date ?: FinanceEngine.todayStr()) }
@@ -331,6 +411,8 @@ private fun ShiftChecklistEditorSheet(
     var completedBy by remember(existing) { mutableStateOf(existing?.completedBy ?: defaultPersonName) }
     var reviewedBy by remember(existing) { mutableStateOf(existing?.reviewedBy.orEmpty()) }
     var notes by remember(existing) { mutableStateOf(existing?.notes.orEmpty()) }
+    var photoTargetKey by remember { mutableStateOf("General") }
+    var photoMessage by remember { mutableStateOf<String?>(null) }
 
     val template = remember(type) { type.template }
     val checks = remember(existing, type) {
@@ -342,6 +424,39 @@ private fun ShiftChecklistEditorSheet(
                     false
                 }
                 put(item.id, isChecked)
+            }
+        }
+    }
+
+    val photos = remember(existing) {
+        mutableStateMapOf<String, String>().apply {
+            existing?.evidencePhotos?.forEach { (k, v) -> put(k, v) }
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                if (photos.size >= MAX_CHECKLIST_PHOTOS && !photos.containsKey(photoTargetKey)) {
+                    photoMessage = "Máximo $MAX_CHECKLIST_PHOTOS fotos por checklist."
+                    return@launch
+                }
+                photoMessage = "Comprimiendo foto..."
+                ImageCompressor.compressUriToBase64(context, uri)
+                    .onSuccess { b64 ->
+                        val uniqueKey = if (photoTargetKey == "General") {
+                            var idx = 1
+                            while (photos.containsKey("General #$idx")) idx++
+                            "General #$idx"
+                        } else photoTargetKey
+                        photos[uniqueKey] = b64
+                        photoMessage = null
+                    }
+                    .onFailure {
+                        photoMessage = "Error al comprimir imagen: ${it.localizedMessage}"
+                    }
             }
         }
     }
@@ -373,7 +488,6 @@ private fun ShiftChecklistEditorSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Progress summary pill
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -460,7 +574,7 @@ private fun ShiftChecklistEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Sections by time block
+            // Sections by time block with per-block photo button
             template.sections.forEach { section ->
                 val secKey = section.timeBadge + section.title
                 val isExpanded = expandedSections[secKey] == true
@@ -468,15 +582,105 @@ private fun ShiftChecklistEditorSheet(
                     section = section,
                     isExpanded = isExpanded,
                     checks = checks,
+                    sectionPhotoBase64 = photos[section.timeBadge],
                     onToggleExpand = { expandedSections[secKey] = !isExpanded },
                     onToggleItem = { id, checked -> checks[id] = checked },
                     onToggleAllInSection = { markAll ->
                         section.items.forEach { checks[it.id] = markAll }
+                    },
+                    onAttachPhoto = {
+                        photoTargetKey = section.timeBadge
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                 )
             }
 
-            // Policy callout box (Compra de Insumos / Apoyo en Equipo)
+            // General evidence photo gallery
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Evidencias fotográficas (${photos.size}/$MAX_CHECKLIST_PHOTOS)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                photoTargetKey = "General"
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            enabled = photos.size < MAX_CHECKLIST_PHOTOS,
+                            modifier = Modifier.testTag("checklist_add_photo_button")
+                        ) {
+                            Icon(Icons.Rounded.AddAPhoto, contentDescription = "Subir evidencia", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Agregar")
+                        }
+                    }
+                    if (!photoMessage.isNullOrBlank()) {
+                        Text(photoMessage!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (photos.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            photos.toMap().forEach { (key, b64) ->
+                                val bmp = remember(b64) { ImageCompressor.decodeBase64ToBitmap(b64) }
+                                if (bmp != null) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = "Evidencia $key",
+                                                modifier = Modifier
+                                                    .size(84.dp)
+                                                    .clip(RoundedCornerShape(8.dp)),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.errorContainer,
+                                                modifier = Modifier.align(Alignment.TopEnd)
+                                            ) {
+                                                IconButton(
+                                                    onClick = { photos.remove(key) }
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Close,
+                                                        contentDescription = "Quitar foto",
+                                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = key.take(14),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Adjunta fotos de limpieza, montaje, mermas o cierre de estación.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             if (!template.policyTitle.isNullOrBlank() && !template.policyText.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -530,25 +734,16 @@ private fun ShiftChecklistEditorSheet(
                 )
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                    Text("Cancelar")
-                }
-                Button(
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
                     onClick = {
                         onSave(
-                            ShiftChecklist(
-                                id = existing?.id.orEmpty(),
-                                unitId = unitId,
-                                type = type.name,
-                                date = date.trim().ifBlank { FinanceEngine.todayStr() },
-                                dayLabel = dayLabel.trim().ifBlank { null },
-                                checkedItems = checks.toMap(),
-                                notes = notes.trim().ifBlank { null },
-                                completedBy = completedBy.trim().ifBlank { defaultPersonName },
-                                reviewedBy = reviewedBy.trim().ifBlank { null },
-                                createdBy = existing?.createdBy.orEmpty(),
-                                createdAt = existing?.createdAt
+                            buildChecklist(
+                                existing, unitId, type, date, dayLabel,
+                                checks.toMap(), photos.toMap(), notes,
+                                completedBy, defaultPersonName, reviewedBy,
+                                status = existing?.parsedApprovalStatus ?: ApprovalStatus.BORRADOR,
+                                submittedBy = existing?.submittedBy
                             )
                         )
                     },
@@ -556,21 +751,77 @@ private fun ShiftChecklistEditorSheet(
                         .weight(1f)
                         .testTag("save_checklist_button")
                 ) {
-                    Text(if (existing != null) "Actualizar" else "Guardar checklist")
+                    Text("Guardar")
                 }
+                Button(
+                    onClick = {
+                        onSave(
+                            buildChecklist(
+                                existing, unitId, type, date, dayLabel,
+                                checks.toMap(), photos.toMap(), notes,
+                                completedBy, defaultPersonName, reviewedBy,
+                                status = ApprovalStatus.ENVIADO,
+                                submittedBy = defaultPersonName
+                            )
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("submit_checklist_button")
+                ) {
+                    Text("Guardar y enviar")
+                }
+            }
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("Cancelar")
             }
         }
     }
 }
+
+private fun buildChecklist(
+    existing: ShiftChecklist?,
+    unitId: String,
+    type: ShiftChecklistType,
+    date: String,
+    dayLabel: String,
+    checks: Map<String, Boolean>,
+    photos: Map<String, String>,
+    notes: String,
+    completedBy: String,
+    defaultPersonName: String,
+    reviewedBy: String,
+    status: ApprovalStatus,
+    submittedBy: String?
+): ShiftChecklist = ShiftChecklist(
+    id = existing?.id.orEmpty(),
+    unitId = unitId,
+    type = type.name,
+    date = date.trim().ifBlank { FinanceEngine.todayStr() },
+    dayLabel = dayLabel.trim().ifBlank { null },
+    checkedItems = checks,
+    evidencePhotos = photos,
+    notes = notes.trim().ifBlank { null },
+    completedBy = completedBy.trim().ifBlank { defaultPersonName },
+    reviewedBy = reviewedBy.trim().ifBlank { null },
+    approvalStatus = status.name,
+    submittedBy = submittedBy,
+    approvedBy = if (status == ApprovalStatus.ENVIADO) null else existing?.approvedBy,
+    approvalNote = if (status == ApprovalStatus.ENVIADO) null else existing?.approvalNote,
+    createdBy = existing?.createdBy.orEmpty(),
+    createdAt = existing?.createdAt
+)
 
 @Composable
 private fun ChecklistSectionCard(
     section: ChecklistSectionDef,
     isExpanded: Boolean,
     checks: Map<String, Boolean>,
+    sectionPhotoBase64: String?,
     onToggleExpand: () -> Unit,
     onToggleItem: (String, Boolean) -> Unit,
-    onToggleAllInSection: (Boolean) -> Unit
+    onToggleAllInSection: (Boolean) -> Unit,
+    onAttachPhoto: () -> Unit
 ) {
     val secDone = section.items.count { checks[it.id] == true }
     val secTotal = section.items.size
@@ -586,7 +837,7 @@ private fun ChecklistSectionCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onToggleExpand)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -603,10 +854,7 @@ private fun ChecklistSectionCard(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = section.title,
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    Text(text = section.title, style = MaterialTheme.typography.labelLarge)
                     if (!section.subtitle.isNullOrBlank()) {
                         Text(
                             text = section.subtitle,
@@ -614,6 +862,14 @@ private fun ChecklistSectionCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+                if (!sectionPhotoBase64.isNullOrBlank()) {
+                    Icon(
+                        Icons.Rounded.PhotoLibrary,
+                        contentDescription = "Bloque con foto",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
                 Text(
                     text = "$secDone/$secTotal",
@@ -631,13 +887,33 @@ private fun ChecklistSectionCard(
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        TextButton(onClick = onAttachPhoto) {
+                            Icon(Icons.Rounded.AddAPhoto, contentDescription = "Foto del bloque", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (sectionPhotoBase64 != null) "Cambiar foto" else "Subir foto")
+                        }
                         TextButton(onClick = { onToggleAllInSection(!allDone) }) {
                             Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (allDone) "Desmarcar bloque" else "Marcar bloque")
+                            Text(if (allDone) "Desmarcar" else "Marcar todo")
                         }
+                    }
+
+                    val secBmp = remember(sectionPhotoBase64) { ImageCompressor.decodeBase64ToBitmap(sectionPhotoBase64) }
+                    if (secBmp != null) {
+                        Image(
+                            bitmap = secBmp.asImageBitmap(),
+                            contentDescription = "Evidencia de ${section.timeBadge}",
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .fillMaxWidth()
+                                .height(100.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Crop
+                        )
                     }
 
                     var lastGroup: String? = null
@@ -670,10 +946,7 @@ private fun ChecklistSectionCard(
                                     .padding(top = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text(
-                                    text = item.text,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
+                                Text(text = item.text, style = MaterialTheme.typography.bodyMedium)
                                 if (!item.detail.isNullOrBlank()) {
                                     Text(
                                         text = item.detail,

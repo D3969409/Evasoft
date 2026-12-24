@@ -56,6 +56,8 @@ import com.example.data.CedisOrder
 import com.example.data.CedisOrderStatus
 import com.example.data.DefaultOrgCatalog
 import com.example.data.FinanceEngine
+import com.example.ui.components.ApprovalFooterRow
+import com.example.ui.components.ApprovalStatusBadge
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.formatMxn
@@ -67,6 +69,7 @@ fun CedisOrderScreen(
     orders: List<CedisOrder>,
     isBusy: Boolean,
     onSaveOrder: (CedisOrder) -> Unit,
+    onSubmitOrder: (CedisOrder) -> Unit = {},
     onExportPdf: (CedisOrder, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -140,6 +143,16 @@ fun CedisOrderScreen(
                                 if (canSeeCost && order.estimatedTotalCost > 0.0) {
                                     Text("Costo producción estimado: ${formatMxn(order.estimatedTotalCost)}", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    ApprovalStatusBadge(order.parsedApprovalStatus)
+                                }
+                                ApprovalFooterRow(
+                                    status = order.parsedApprovalStatus,
+                                    approvedBy = order.approvedBy,
+                                    approvalNote = order.approvalNote,
+                                    isBusy = isBusy,
+                                    onSendForApproval = { onSubmitOrder(order) }
+                                )
                             }
                         }
                     }

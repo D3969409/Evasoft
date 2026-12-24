@@ -74,6 +74,7 @@ import com.example.ui.components.StatusBadge
 fun FormatosScreen(
     currentUserName: String,
     isSuperAdmin: Boolean,
+    canApprove: Boolean = isSuperAdmin,
     formRecordsState: UiState<List<FormRecord>>,
     employees: List<Employee>,
     isBusy: Boolean,
@@ -92,6 +93,7 @@ fun FormatosScreen(
         signatureConfirmed: Boolean
     ) -> Unit,
     onUpdateStatus: (String, FormStatus) -> Unit,
+    onSubmitForApproval: (FormRecord) -> Unit = {},
     onDeleteForm: (String) -> Unit,
     onExportFormPdf: (FormRecord) -> Unit,
     modifier: Modifier = Modifier
@@ -254,6 +256,7 @@ fun FormatosScreen(
                             FormRecordCard(
                                 record = record,
                                 isSuperAdmin = isSuperAdmin,
+                                canApprove = canApprove,
                                 isBusy = isBusy,
                                 onEdit = {
                                     editingRecord = record
@@ -261,6 +264,7 @@ fun FormatosScreen(
                                 },
                                 onExportPdf = { onExportFormPdf(record) },
                                 onChangeStatus = { next -> onUpdateStatus(record.id, next) },
+                                onSubmitForApproval = { onSubmitForApproval(record) },
                                 onDelete = { onDeleteForm(record.id) }
                             )
                         }
@@ -372,10 +376,12 @@ private fun TemplateQuickCard(
 private fun FormRecordCard(
     record: FormRecord,
     isSuperAdmin: Boolean,
+    canApprove: Boolean,
     isBusy: Boolean,
     onEdit: () -> Unit,
     onExportPdf: () -> Unit,
     onChangeStatus: (FormStatus) -> Unit,
+    onSubmitForApproval: () -> Unit,
     onDelete: () -> Unit
 ) {
     val template = record.parsedTemplate
@@ -443,6 +449,23 @@ private fun FormRecordCard(
                 )
             }
 
+            if (!record.approvedBy.isNullOrBlank() || !record.approvalNote.isNullOrBlank()) {
+                val info = buildString {
+                    if (!record.approvedBy.isNullOrBlank()) {
+                        append(if (record.parsedStatus == FormStatus.OBSERVADO) "Rechazó: ${record.approvedBy}" else "Aprobó: ${record.approvedBy}")
+                    }
+                    if (!record.approvalNote.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" • ")
+                        append(record.approvalNote)
+                    }
+                }
+                Text(
+                    text = info,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (record.parsedStatus == FormStatus.OBSERVADO) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -466,11 +489,11 @@ private fun FormRecordCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (record.parsedStatus == FormStatus.BORRADOR) {
-                        TextButton(onClick = { onChangeStatus(FormStatus.ENVIADO) }, enabled = !isBusy) {
-                            Text("Enviar")
+                    if (record.parsedStatus == FormStatus.BORRADOR || record.parsedStatus == FormStatus.OBSERVADO) {
+                        TextButton(onClick = onSubmitForApproval, enabled = !isBusy) {
+                            Text(if (record.parsedStatus == FormStatus.OBSERVADO) "Reenviar" else "Enviar")
                         }
-                    } else if (record.parsedStatus == FormStatus.ENVIADO && isSuperAdmin) {
+                    } else if (record.parsedStatus == FormStatus.ENVIADO && canApprove) {
                         TextButton(onClick = { onChangeStatus(FormStatus.APROBADO) }, enabled = !isBusy) {
                             Text("Aprobar")
                         }

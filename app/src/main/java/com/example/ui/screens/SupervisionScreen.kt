@@ -60,6 +60,8 @@ import com.example.data.BusinessUnit
 import com.example.data.DefaultOrgCatalog
 import com.example.data.FinanceEngine
 import com.example.data.SupervisionVisit
+import com.example.ui.components.ApprovalFooterRow
+import com.example.ui.components.ApprovalStatusBadge
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.StatusBadge
 import com.example.util.ImageCompressor
@@ -70,7 +72,9 @@ fun SupervisionScreen(
     session: ActiveMemberSession,
     units: List<BusinessUnit>,
     visits: List<SupervisionVisit>,
+    isBusy: Boolean = false,
     onSaveVisit: (SupervisionVisit) -> Unit,
+    onSubmitVisit: (SupervisionVisit) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showEditor by remember { mutableStateOf(false) }
@@ -123,6 +127,14 @@ fun SupervisionScreen(
                                 Text("${v.date} • Supervisó: ${v.supervisorName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text("${v.equipmentList.size} equipos • ${v.itemPhotos.size} fotos de evidencia", style = MaterialTheme.typography.labelSmall)
                                 if (!v.summary.isNullOrBlank()) Text(v.summary, style = MaterialTheme.typography.bodySmall)
+                                ApprovalStatusBadge(v.parsedApprovalStatus)
+                                ApprovalFooterRow(
+                                    status = v.parsedApprovalStatus,
+                                    approvedBy = v.approvedBy,
+                                    approvalNote = v.approvalNote,
+                                    isBusy = isBusy,
+                                    onSendForApproval = { onSubmitVisit(v) }
+                                )
                             }
                         }
                     }

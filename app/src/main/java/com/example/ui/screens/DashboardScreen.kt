@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,11 +72,16 @@ fun DashboardScreen(
     goalsState: UiState<List<Goal>>,
     foliosState: UiState<List<Folio>>,
     directoryUsersState: UiState<List<DirectoryUser>>,
+    formsCount: Int = 0,
+    learningCompleted: Int = 0,
+    learningTotal: Int = 0,
     isBusy: Boolean,
     onNavigateFolios: () -> Unit,
     onNavigateGoals: () -> Unit,
     onNavigateTeam: () -> Unit,
     onNavigateCloud: () -> Unit,
+    onNavigateForms: () -> Unit = {},
+    onNavigateLearning: () -> Unit = {},
     onSeedInitialData: () -> Unit,
     onExportCsv: () -> Unit,
     onExportPdf: () -> Unit,
@@ -276,6 +282,40 @@ fun DashboardScreen(
                         accentColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f),
                         onClick = onNavigateTeam
+                    )
+                }
+            }
+        }
+
+        // Workplace Tools (Formatos & Aprendizaje)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionHeader(title = "Entorno de trabajo")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    KpiCard(
+                        label = "Formatos",
+                        value = formsCount.toString(),
+                        subtitle = "6 plantillas PDF",
+                        icon = Icons.Rounded.Description,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_forms_card"),
+                        onClick = onNavigateForms
+                    )
+                    KpiCard(
+                        label = "Aprendizaje",
+                        value = "$learningCompleted/$learningTotal",
+                        subtitle = "Guías y SOPs",
+                        icon = Icons.Rounded.School,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dashboard_learning_card"),
+                        onClick = onNavigateLearning
                     )
                 }
             }

@@ -51,6 +51,8 @@ data class AllowedEmail(
     val email: String = "",
     val fullName: String = "",
     val accessRole: String = AccessRole.OPERADOR.name,
+    val jobPosition: String? = null,
+    val unitId: String? = null,
     val employeeId: String? = null,
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -58,6 +60,9 @@ data class AllowedEmail(
 ) {
     val parsedRole: AccessRole
         get() = AccessRole.fromRaw(accessRole)
+
+    val parsedJobPosition: JobPosition
+        get() = jobPosition?.let { JobPosition.fromRaw(it) } ?: JobPosition.fromRole(parsedRole)
 }
 
 @Keep
@@ -68,13 +73,21 @@ data class Employee(
     val fullName: String = "",
     val roleTitle: String = "",
     val department: String = "",
+    val jobPosition: String? = null,
+    val unitId: String? = null,
     val email: String? = null,
     val phone: String? = null,
     val active: Boolean = true,
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val parsedJobPosition: JobPosition
+        get() = jobPosition?.let { JobPosition.fromRaw(it) } ?: JobPosition.COCINERO
+
+    val effectiveUnitId: String
+        get() = unitId?.takeIf { it.isNotBlank() } ?: "dk_box"
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -126,6 +139,8 @@ data class DirectoryUser(
     val fullName: String = "",
     val email: String = "",
     val accessRole: String = AccessRole.OPERADOR.name,
+    val jobPosition: String? = null,
+    val unitId: String? = null,
     val department: String = "",
     val active: Boolean = true,
     val createdBy: String = "",
@@ -134,6 +149,12 @@ data class DirectoryUser(
 ) {
     val parsedRole: AccessRole
         get() = AccessRole.fromRaw(accessRole)
+
+    val parsedJobPosition: JobPosition
+        get() = jobPosition?.let { JobPosition.fromRaw(it) } ?: JobPosition.fromRole(parsedRole)
+
+    val effectiveUnitId: String
+        get() = unitId?.takeIf { it.isNotBlank() } ?: DefaultOrgCatalog.ALL_UNITS_ID
 
     val isPrimaryAdmin: Boolean
         get() = email.trim().lowercase() == SUPER_ADMIN_EMAIL
@@ -144,8 +165,18 @@ data class ActiveMemberSession(
     val displayName: String,
     val email: String,
     val role: AccessRole,
-    val isSuperAdmin: Boolean
-)
+    val isSuperAdmin: Boolean,
+    val jobPosition: JobPosition = if (isSuperAdmin) JobPosition.DIRECCION else JobPosition.fromRole(role),
+    val unitId: String = DefaultOrgCatalog.ALL_UNITS_ID
+) {
+    val accessLevel: AccessLevel
+        get() = if (isSuperAdmin) AccessLevel.DIRECCION else jobPosition.level
+
+    val canApproveDocuments: Boolean
+        get() = isSuperAdmin ||
+            jobPosition == JobPosition.DIRECCION ||
+            jobPosition == JobPosition.GERENTE_ADMINISTRATIVO
+}
 
 sealed interface AccessCheckState {
     data object Checking : AccessCheckState

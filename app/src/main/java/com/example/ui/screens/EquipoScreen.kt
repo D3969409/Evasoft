@@ -61,9 +61,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AccessLevel
 import com.example.data.AccessRole
+import com.example.data.DefaultOrgCatalog
 import com.example.data.DirectoryUser
 import com.example.data.Employee
+import com.example.data.JobPosition
 import com.example.data.SUPER_ADMIN_EMAIL
 import com.example.data.UiState
 import com.example.ui.components.EmptyStateView
@@ -77,10 +80,10 @@ fun EquipoScreen(
     employeesState: UiState<List<Employee>>,
     directoryUsersState: UiState<List<DirectoryUser>>,
     isBusy: Boolean,
-    onSaveEmployee: (String?, String, String, String, String, String?, String?, Boolean) -> Unit,
+    onSaveEmployee: (String?, String, String, String, String, String?, String?, Boolean, JobPosition, String) -> Unit,
     onToggleEmployee: (Employee) -> Unit,
     onDeleteEmployee: (Employee) -> Unit,
-    onSaveDirectoryUser: (String?, String, String, AccessRole, String, Boolean) -> Unit,
+    onSaveDirectoryUser: (String?, String, String, AccessRole, String, Boolean, JobPosition, String) -> Unit,
     onToggleDirectoryUser: (DirectoryUser) -> Unit,
     onDeleteDirectoryUser: (DirectoryUser) -> Unit,
     modifier: Modifier = Modifier
@@ -280,8 +283,8 @@ fun EquipoScreen(
             initial = editingEmployee,
             isBusy = isBusy,
             onDismiss = { showEmployeeSheet = false },
-            onConfirm = { code, name, role, dept, email, phone, active ->
-                onSaveEmployee(editingEmployee?.id, code, name, role, dept, email, phone, active)
+            onConfirm = { code, name, role, dept, email, phone, active, jobPos, unitId ->
+                onSaveEmployee(editingEmployee?.id, code, name, role, dept, email, phone, active, jobPos, unitId)
                 showEmployeeSheet = false
             }
         )
@@ -292,8 +295,8 @@ fun EquipoScreen(
             initial = editingUser,
             isBusy = isBusy,
             onDismiss = { showUserSheet = false },
-            onConfirm = { name, email, role, dept, active ->
-                onSaveDirectoryUser(editingUser?.id, name, email, role, dept, active)
+            onConfirm = { name, email, role, dept, active, jobPos, unitId ->
+                onSaveDirectoryUser(editingUser?.id, name, email, role, dept, active, jobPos, unitId)
                 showUserSheet = false
             }
         )
@@ -377,14 +380,14 @@ private fun EmployeeCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${employee.code} • ${employee.roleTitle}",
+                        text = "${employee.code} • ${employee.parsedJobPosition.label}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = employee.department,
+                        text = "${DefaultOrgCatalog.shortUnitName(employee.effectiveUnitId)} • ${employee.department}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -468,7 +471,7 @@ private fun DirectoryUserCard(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(user.fullName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(user.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(user.department, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("${user.parsedJobPosition.label} • ${DefaultOrgCatalog.shortUnitName(user.effectiveUnitId)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
                 if (canManage && !user.isPrimaryAdmin) {
                     Switch(checked = user.active, onCheckedChange = { onToggle() })
@@ -480,7 +483,7 @@ private fun DirectoryUserCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusBadge(text = user.parsedRole.label, color = roleColor)
+                    StatusBadge(text = user.parsedJobPosition.level.label, color = roleColor)
                     StatusBadge(
                         text = if (user.active) "Autorizado" else "Suspendido",
                         color = if (user.active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
@@ -507,13 +510,13 @@ private fun EmployeeEditorSheet(
     initial: Employee?,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, String, String, String?, String?, Boolean) -> Unit
+    onConfirm: (String, String, String, String, String?, String?, Boolean, JobPosition, String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var code by remember(initial) { mutableStateOf(initial?.code ?: "") }
     var fullName by remember(initial) { mutableStateOf(initial?.fullName ?: "") }
-    var roleTitle by remember(initial) { mutableStateOf(initial?.roleTitle ?: "") }
-    var department by remember(initial) { mutableStateOf(initial?.department ?: "Operaciones") }
+    var jobPosition by remember(initial) { mutableStateOf(initial?.parsedJobPosition ?: JobPosition.COCINERO) }
+    var unitId by remember(initial) { mutableStateOf(initial?.effectiveUnitId ?: "dk_box") }
     var email by remember(initial) { mutableStateOf(initial?.email ?: "") }
     var phone by remember(initial) { mutableStateOf(initial?.phone ?: "") }
     var active by remember(initial) { mutableStateOf(initial?.active ?: true) }
@@ -526,18 +529,39 @@ private fun EmployeeEditorSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(if (initial == null) "Nuevo empleado" else "Editar empleado", style = MaterialTheme.typography.headlineSmall)
             Text(
-                text = "Si registras su correo de Google, ese correo quedará autorizado automáticamente para iniciar sesión en la app.",
+                text = "El puesto define exactamente los módulos a los que tendrá acceso en la app.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Clave * (ej. EMP-005)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Nombre completo *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = roleTitle, onValueChange = { roleTitle = it }, label = { Text("Puesto *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = department, onValueChange = { department = it }, label = { Text("Área / Departamento *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("Puesto operativo *", style = MaterialTheme.typography.labelMedium)
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                JobPosition.entries.filter { it != JobPosition.DIRECCION }.forEach { pos ->
+                    FilterChip(
+                        selected = jobPosition == pos,
+                        onClick = {
+                            jobPosition = pos
+                            if (pos.level.canAccess(AccessLevel.GERENCIA)) unitId = DefaultOrgCatalog.ALL_UNITS_ID
+                            else if (unitId == DefaultOrgCatalog.ALL_UNITS_ID) unitId = "dk_box"
+                        },
+                        label = { Text(pos.label) }
+                    )
+                }
+            }
+            Text("Unidad de negocio *", style = MaterialTheme.typography.labelMedium)
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (jobPosition.level.canAccess(AccessLevel.GERENCIA)) {
+                    FilterChip(selected = unitId == DefaultOrgCatalog.ALL_UNITS_ID, onClick = { unitId = DefaultOrgCatalog.ALL_UNITS_ID }, label = { Text("Todas") })
+                }
+                DefaultOrgCatalog.defaultUnits.forEach { u ->
+                    FilterChip(selected = unitId == u.id, onClick = { unitId = u.id }, label = { Text(u.shortName) })
+                }
+            }
             OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Correo de Google (autoriza acceso)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Teléfono (opcional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -550,15 +574,25 @@ private fun EmployeeEditorSheet(
                 Button(
                     onClick = {
                         val cleanEmail = email.trim().lowercase()
-                        if (code.isBlank() || fullName.trim().length < 2 || roleTitle.isBlank() || department.isBlank()) {
-                            localError = "Completa los campos obligatorios."
+                        if (code.isBlank() || fullName.trim().length < 2) {
+                            localError = "Completa clave y nombre completo."
                             return@Button
                         }
                         if (cleanEmail.isNotEmpty() && !cleanEmail.contains("@")) {
                             localError = "Ingresa un correo de Google válido."
                             return@Button
                         }
-                        onConfirm(code, fullName, roleTitle, department, cleanEmail.ifBlank { null }, phone.ifBlank { null }, active)
+                        onConfirm(
+                            code,
+                            fullName,
+                            jobPosition.label,
+                            DefaultOrgCatalog.unitName(unitId),
+                            cleanEmail.ifBlank { null },
+                            phone.ifBlank { null },
+                            active,
+                            jobPosition,
+                            unitId
+                        )
                     },
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f)
@@ -574,13 +608,13 @@ private fun DirectoryUserEditorSheet(
     initial: DirectoryUser?,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, AccessRole, String, Boolean) -> Unit
+    onConfirm: (String, String, AccessRole, String, Boolean, JobPosition, String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var fullName by remember(initial) { mutableStateOf(initial?.fullName ?: "") }
     var email by remember(initial) { mutableStateOf(initial?.email ?: "") }
-    var role by remember(initial) { mutableStateOf(initial?.parsedRole ?: AccessRole.OPERADOR) }
-    var department by remember(initial) { mutableStateOf(initial?.department ?: "Operaciones") }
+    var jobPosition by remember(initial) { mutableStateOf(initial?.parsedJobPosition ?: JobPosition.COCINERO) }
+    var unitId by remember(initial) { mutableStateOf(initial?.effectiveUnitId ?: "dk_box") }
     var active by remember(initial) { mutableStateOf(initial?.active ?: true) }
     var localError by remember { mutableStateOf<String?>(null) }
 
@@ -591,7 +625,7 @@ private fun DirectoryUserEditorSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = if (initial == null) "Autorizar correo de Google" else "Editar acceso autorizado",
@@ -599,16 +633,27 @@ private fun DirectoryUserEditorSheet(
             )
             OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Nombre completo *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Correo de Google *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = department, onValueChange = { department = it }, label = { Text("Área *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Text("Rol operativo", style = MaterialTheme.typography.labelMedium)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(AccessRole.OPERADOR, AccessRole.SUPERVISOR, AccessRole.ADMIN).forEach { r ->
-                    FilterChip(selected = role == r, onClick = { role = r }, label = { Text(r.label) })
+            Text("Puesto / nivel de acceso", style = MaterialTheme.typography.labelMedium)
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                JobPosition.entries.filter { it != JobPosition.DIRECCION }.forEach { pos ->
+                    FilterChip(
+                        selected = jobPosition == pos,
+                        onClick = {
+                            jobPosition = pos
+                            if (pos.level.canAccess(AccessLevel.GERENCIA)) unitId = DefaultOrgCatalog.ALL_UNITS_ID
+                            else if (unitId == DefaultOrgCatalog.ALL_UNITS_ID) unitId = "dk_box"
+                        },
+                        label = { Text(pos.label) }
+                    )
+                }
+            }
+            Text("Unidad de negocio", style = MaterialTheme.typography.labelMedium)
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (jobPosition.level.canAccess(AccessLevel.GERENCIA)) {
+                    FilterChip(selected = unitId == DefaultOrgCatalog.ALL_UNITS_ID, onClick = { unitId = DefaultOrgCatalog.ALL_UNITS_ID }, label = { Text("Todas") })
+                }
+                DefaultOrgCatalog.defaultUnits.forEach { u ->
+                    FilterChip(selected = unitId == u.id, onClick = { unitId = u.id }, label = { Text(u.shortName) })
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -621,16 +666,22 @@ private fun DirectoryUserEditorSheet(
                 Button(
                     onClick = {
                         val cleanEmail = email.trim().lowercase()
-                        if (fullName.trim().length < 2 || !cleanEmail.contains("@") || department.isBlank()) {
-                            localError = "Verifica nombre, correo de Google y área."
+                        if (fullName.trim().length < 2 || !cleanEmail.contains("@")) {
+                            localError = "Verifica nombre y correo de Google."
                             return@Button
                         }
-                        onConfirm(fullName, cleanEmail, role, department, active)
+                        onConfirm(
+                            fullName,
+                            cleanEmail,
+                            jobPosition.firestoreRole,
+                            DefaultOrgCatalog.unitName(unitId),
+                            active,
+                            jobPosition,
+                            unitId
+                        )
                     },
                     enabled = !isBusy,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("user_save_button")
+                    modifier = Modifier.weight(1f).testTag("user_save_button")
                 ) { Text("Guardar") }
             }
         }

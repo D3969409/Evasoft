@@ -5,125 +5,116 @@
       "description": "Configuración general del espacio compartido de Grupo Evasoft.",
       "type": "object",
       "properties": {
-        "companyName": { "type": "string", "description": "Nombre de la organización (Grupo Evasoft)." },
-        "superAdminEmail": { "type": "string", "description": "Correo del Súper Administrador único (boxburguertgz@gmail.com)." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación (FieldValue.serverTimestamp())." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización (FieldValue.serverTimestamp())." }
+        "companyName": { "type": "string" },
+        "superAdminEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["companyName", "superAdminEmail", "createdAt", "updatedAt"]
     },
     "AllowedEmail": {
       "title": "AllowedEmail",
-      "description": "Lista blanca de correos de empleados autorizados para iniciar sesión con Google, sincronizada por el Súper Administrador.",
+      "description": "Lista blanca de correos de empleados autorizados con rol (ADMIN/SUPERVISOR/OPERADOR), puesto y unidad de negocio.",
       "type": "object",
       "properties": {
-        "email": { "type": "string", "description": "Correo electrónico en minúsculas (coincide con el ID del documento)." },
-        "fullName": { "type": "string", "description": "Nombre completo del empleado autorizado." },
-        "accessRole": { "type": "string", "enum": ["ADMIN", "SUPERVISOR", "OPERADOR"], "description": "Rol operativo del empleado." },
-        "employeeId": { "type": "string", "description": "ID del documento de empleado vinculado (opcional)." },
-        "active": { "type": "boolean", "description": "Si está activo, el correo puede entrar a la app con Google." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de alta." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización." }
+        "email": { "type": "string" },
+        "fullName": { "type": "string" },
+        "accessRole": { "type": "string", "enum": ["ADMIN", "SUPERVISOR", "OPERADOR"] },
+        "jobPosition": { "type": "string" },
+        "unitId": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "fullName", "accessRole", "active", "createdAt", "updatedAt"]
     },
-    "Employee": {
-      "title": "Employee",
-      "description": "Empleado registrado en la base de datos de Grupo Evasoft (su correo autoriza el acceso con Google).",
+    "BusinessUnit": {
+      "title": "BusinessUnit",
+      "description": "Unidad de negocio con metas semanales, costos objetivo, tasa de impuesto en apps y marcas/tiendas.",
       "type": "object",
       "properties": {
-        "code": { "type": "string", "description": "Clave o número de empleado." },
-        "fullName": { "type": "string", "description": "Nombre completo del empleado." },
-        "roleTitle": { "type": "string", "description": "Puesto operativo o administrativo." },
-        "department": { "type": "string", "description": "Área o departamento." },
-        "email": { "type": "string", "description": "Correo de Google autorizado opcional." },
-        "phone": { "type": "string", "description": "Teléfono opcional." },
-        "active": { "type": "boolean", "description": "Indica si el empleado está activo y autorizado para entrar." },
-        "createdBy": { "type": "string", "description": "UID del usuario que creó el registro." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización." }
-      },
-      "required": ["code", "fullName", "roleTitle", "department", "active", "createdBy", "createdAt", "updatedAt"]
+        "name": { "type": "string" },
+        "shortName": { "type": "string" },
+        "weeklySalesGoal": { "type": "number" },
+        "prodCostTargetPct": { "type": "number" },
+        "appTaxPct": { "type": "number" },
+        "indirectCostPct": { "type": "number" },
+        "rentPct": { "type": "number" },
+        "staffFoodPct": { "type": "number" },
+        "payrollPct": { "type": "number" },
+        "minAppRating": { "type": "number" },
+        "maxWeeklyComplaints": { "type": "number" },
+        "hasAppChannels": { "type": "boolean" },
+        "stores": { "type": "array" },
+        "active": { "type": "boolean" }
+      }
     },
-    "Goal": {
-      "title": "Goal",
-      "description": "Meta o KPI operativo compartido.",
-      "type": "object",
-      "properties": {
-        "title": { "type": "string", "description": "Título de la meta o KPI." },
-        "department": { "type": "string", "description": "Departamento responsable." },
-        "targetValue": { "type": "number", "description": "Valor objetivo positivo." },
-        "currentValue": { "type": "number", "description": "Valor actual alcanzado." },
-        "unit": { "type": "string", "description": "Unidad de medida." },
-        "dueDate": { "type": "string", "description": "Fecha objetivo opcional." },
-        "status": { "type": "string", "enum": ["ACTIVA", "COMPLETADA", "PAUSADA"], "description": "Estado de la meta." },
-        "notes": { "type": "string", "description": "Notas adicionales opcionales." },
-        "createdBy": { "type": "string", "description": "UID del creador." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización." }
-      },
-      "required": ["title", "department", "targetValue", "currentValue", "unit", "status", "createdBy", "createdAt", "updatedAt"]
+    "DailyValuesCut": {
+      "title": "DailyValuesCut",
+      "description": "Corte de Valores Diarios por tienda, canal y gastos por proveedor (Jefatura+).",
+      "type": "object"
     },
-    "Folio": {
-      "title": "Folio",
-      "description": "Folio operativo compartido con evidencia fotográfica comprimida.",
-      "type": "object",
-      "properties": {
-        "folioNumber": { "type": "string", "description": "Identificador único de folio." },
-        "title": { "type": "string", "description": "Concepto o descripción breve." },
-        "category": { "type": "string", "description": "Categoría operativa." },
-        "assignedTo": { "type": "string", "description": "Empleado asignado opcional." },
-        "amount": { "type": "number", "description": "Monto asociado en MXN (>= 0)." },
-        "status": { "type": "string", "enum": ["PENDIENTE", "EN_REVISION", "APROBADO", "RECHAZADO"], "description": "Estado del folio." },
-        "notes": { "type": "string", "description": "Observaciones opcionales." },
-        "photoBase64": { "type": "string", "description": "Foto comprimida en JPEG Base64 opcional." },
-        "createdBy": { "type": "string", "description": "UID del creador." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización." }
-      },
-      "required": ["folioNumber", "title", "category", "amount", "status", "createdBy", "createdAt", "updatedAt"]
+    "CashPreliminaryCard": {
+      "title": "CashPreliminaryCard",
+      "description": "Tarjeta de Corte de Caja / Preliminar de turno con último número de pedido (todos los puestos).",
+      "type": "object"
     },
-    "DirectoryUser": {
-      "title": "DirectoryUser",
-      "description": "Directorio operativo de accesos por correo de Google gestionado por el Súper Administrador.",
-      "type": "object",
-      "properties": {
-        "fullName": { "type": "string", "description": "Nombre completo del usuario." },
-        "email": { "type": "string", "description": "Correo de Google autorizado." },
-        "accessRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "SUPERVISOR", "OPERADOR"], "description": "Rol operativo." },
-        "department": { "type": "string", "description": "Departamento asignado." },
-        "active": { "type": "boolean", "description": "Estado de acceso." },
-        "createdBy": { "type": "string", "description": "UID del creador." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Fecha de creación." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Última actualización." }
-      },
-      "required": ["fullName", "email", "accessRole", "department", "active", "createdBy", "createdAt", "updatedAt"]
+    "CedisOrder": {
+      "title": "CedisOrder",
+      "description": "Pedido a CEDIS por proveedor (13 proveedores, 167 insumos) y registro de mermas.",
+      "type": "object"
+    },
+    "UnitOperatingCost": {
+      "title": "UnitOperatingCost",
+      "description": "Costos reales de servicios, renta, indirectos, nómina y comida de personal para Estado de Resultados.",
+      "type": "object"
+    },
+    "ShiftChecklist": {
+      "title": "ShiftChecklist",
+      "description": "Checklist operativo de turno: Apertura, Intermedio o Cierre.",
+      "type": "object"
+    },
+    "SupervisionVisit": {
+      "title": "SupervisionVisit",
+      "description": "Visita de supervisión de equipo industrial y local con evidencia fotográfica por ítem (Gerencia+).",
+      "type": "object"
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Asistencia y pre-nómina diaria de personal por unidad de negocio (Jefatura+).",
+      "type": "object"
+    },
+    "StaffCredit": {
+      "title": "StaffCredit",
+      "description": "Créditos, préstamos y consumos de alimentos del personal (Gerencia+).",
+      "type": "object"
+    },
+    "WorkTask": {
+      "title": "WorkTask",
+      "description": "Tareas operativas con asignación, traspaso entre empleados y evidencia fotográfica.",
+      "type": "object"
     }
   },
   "firestore": {
-    "/workspaces/evasoft": {
-      "schema": { "$ref": "#/entities/WorkspaceMeta" },
-      "description": "Metadatos del espacio compartido de Grupo Evasoft."
-    },
-    "/workspaces/evasoft/allowedEmails/{email}": {
-      "schema": { "$ref": "#/entities/AllowedEmail" },
-      "description": "Lista blanca de correos de empleados autorizados (solo gestionada por boxburguertgz@gmail.com)."
-    },
-    "/workspaces/evasoft/employees/{employeeId}": {
-      "schema": { "$ref": "#/entities/Employee" },
-      "description": "Empleados de la empresa (su correo sincroniza allowedEmails)."
-    },
-    "/workspaces/evasoft/goals/{goalId}": {
-      "schema": { "$ref": "#/entities/Goal" },
-      "description": "Metas y KPIs compartidos."
-    },
-    "/workspaces/evasoft/folios/{folioId}": {
-      "schema": { "$ref": "#/entities/Folio" },
-      "description": "Folios operativos compartidos."
-    },
-    "/workspaces/evasoft/directoryUsers/{directoryUserId}": {
-      "schema": { "$ref": "#/entities/DirectoryUser" },
-      "description": "Directorio de correos de Google autorizados."
-    }
+    "/workspaces/evasoft": { "schema": { "$ref": "#/entities/WorkspaceMeta" } },
+    "/workspaces/evasoft/allowedEmails/{email}": { "schema": { "$ref": "#/entities/AllowedEmail" } },
+    "/workspaces/evasoft/employees/{employeeId}": { "description": "Personal con puesto y unidad" },
+    "/workspaces/evasoft/goals/{goalId}": { "description": "Metas y KPIs generales" },
+    "/workspaces/evasoft/folios/{folioId}": { "description": "Folios operativos" },
+    "/workspaces/evasoft/directoryUsers/{directoryUserId}": { "description": "Accesos autorizados" },
+    "/workspaces/evasoft/formRecords/{formRecordId}": { "description": "Formatos y plantillas" },
+    "/workspaces/evasoft/learningModules/{moduleId}": { "description": "Recetarios, NOM-251 y SOPs" },
+    "/workspaces/evasoft/learningProgress/{progressId}": { "description": "Progreso individual de capacitación" },
+    "/workspaces/evasoft/businessUnits/{unitId}": { "schema": { "$ref": "#/entities/BusinessUnit" } },
+    "/workspaces/evasoft/dailyCuts/{cutId}": { "schema": { "$ref": "#/entities/DailyValuesCut" } },
+    "/workspaces/evasoft/preliminaryCuts/{cardId}": { "schema": { "$ref": "#/entities/CashPreliminaryCard" } },
+    "/workspaces/evasoft/cedisOrders/{orderId}": { "schema": { "$ref": "#/entities/CedisOrder" } },
+    "/workspaces/evasoft/unitCosts/{costId}": { "schema": { "$ref": "#/entities/UnitOperatingCost" } },
+    "/workspaces/evasoft/shiftChecklists/{checklistId}": { "schema": { "$ref": "#/entities/ShiftChecklist" } },
+    "/workspaces/evasoft/supervisionVisits/{visitId}": { "schema": { "$ref": "#/entities/SupervisionVisit" } },
+    "/workspaces/evasoft/attendanceRecords/{recordId}": { "schema": { "$ref": "#/entities/AttendanceRecord" } },
+    "/workspaces/evasoft/staffCredits/{creditId}": { "schema": { "$ref": "#/entities/StaffCredit" } },
+    "/workspaces/evasoft/workTasks/{taskId}": { "schema": { "$ref": "#/entities/WorkTask" } }
   }
 }

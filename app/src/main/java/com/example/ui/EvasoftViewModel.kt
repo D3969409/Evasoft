@@ -11,9 +11,20 @@ import com.example.data.Employee
 import com.example.data.EvasoftRepository
 import com.example.data.Folio
 import com.example.data.FolioStatus
+import com.example.data.FormRecord
+import com.example.data.FormStatus
+import com.example.data.FormTemplateType
 import com.example.data.Goal
 import com.example.data.GoalStatus
+import com.example.data.LearningCategory
+import com.example.data.LearningLevel
+import com.example.data.LearningModule
+import com.example.data.LearningProgress
+import com.example.data.AccessLevel
+import com.example.data.DefaultOrgCatalog
+import com.example.data.JobPosition
 import com.example.data.UiState
+import com.example.data.WorkplaceRepository
 import com.example.data.friendlyFirestoreMessage
 import com.example.util.ExportResult
 import com.example.util.ReportExporter
@@ -37,7 +48,8 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EvasoftViewModel(
-    private val repository: EvasoftRepository
+    private val repository: EvasoftRepository,
+    private val workplaceRepository: WorkplaceRepository
 ) : ViewModel() {
 
     private val _accessState = MutableStateFlow<AccessCheckState>(AccessCheckState.Checking)
@@ -79,13 +91,47 @@ class EvasoftViewModel(
     val directoryUsers: StateFlow<UiState<List<DirectoryUser>>> =
         repository.observeDirectoryUsers().asGatedUiStateFlow("directoryUsers")
 
+    val formRecords: StateFlow<UiState<List<FormRecord>>> =
+        workplaceRepository.observeFormRecords().asGatedUiStateFlow("formRecords")
+
+    val learningModules: StateFlow<UiState<List<LearningModule>>> =
+        workplaceRepository.observeLearningModules().asGatedUiStateFlow("learningModules")
+
+    val learningProgress: StateFlow<UiState<List<LearningProgress>>> =
+        _accessState
+            .flatMapLatest { state ->
+                if (state !is AccessCheckState.Authorized) {
+                    flowOf<UiState<List<LearningProgress>>>(UiState.Loading)
+                } else {
+                    workplaceRepository.observeLearningProgress(
+                        isSuperAdmin = state.session.isSuperAdmin,
+                        uid = state.session.uid
+                    )
+                        .map<List<LearningProgress>, UiState<List<LearningProgress>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val fsErr = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (fsErr == null && error is CancellationException) throw error
+                            val rootError = fsErr ?: error
+                            Log.w(TAG, "Error observing learningProgress", rootError)
+                            emit(UiState.Error(friendlyFirestoreMessage(rootError)))
+                        }
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = UiState.Loading
+            )
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
     private val _lastExport = MutableStateFlow<ExportResult?>(null)
     val lastExport: StateFlow<ExportResult?> = _lastExport.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     init {
@@ -99,7 +145,9 @@ class EvasoftViewModel(
             _accessState.value = result
             if (result is AccessCheckState.Authorized && result.session.isSuperAdmin) {
                 repository.autoSeedIfEmpty()
-                    .onFailure { Log.w(TAG, "Auto-seed failed: ${it.message}") }
+                    .onFailure { Log.w(TAG, "Auto-seed core failed: ${it.message}") }
+                workplaceRepository.autoSeedWorkplaceIfEmpty()
+                    .onFailure { Log.w(TAG, "Auto-seed workplace failed: ${it.message}") }
             }
         }
     }
@@ -128,7 +176,7 @@ class EvasoftViewModel(
         }
     }
 
-    // --- Employees (Super Admin only; syncs allowedEmails for Google Sign-In) ---
+    // --- Employees ---
     fun saveEmployee(
         existingId: String?,
         code: String,
@@ -137,7 +185,9 @@ class EvasoftViewModel(
         department: String,
         email: String?,
         phone: String?,
-        active: Boolean
+        active: Boolean,
+        jobPosition: JobPosition = JobPosition.COCINERO,
+        unitId: String = "dk_box"
     ) {
         if (!requireSuperAdmin()) return
         val msg = if (existingId.isNullOrBlank()) {
@@ -146,7 +196,7 @@ class EvasoftViewModel(
             "Empleado actualizado."
         }
         runMutation(msg) {
-            repository.saveEmployee(existingId, code, fullName, roleTitle, department, email, phone, active)
+            repository.saveEmployee(existingId, code, fullName, roleTitle, department, email, phone, active, jobPosition, unitId)
         }
     }
 
@@ -232,19 +282,21 @@ class EvasoftViewModel(
         runMutation("Folio eliminado.") { repository.deleteFolio(folioId) }
     }
 
-    // --- Directory Users (Super Admin only; syncs allowedEmails for Google Sign-In) ---
+    // --- Directory Users ---
     fun saveDirectoryUser(
         existingId: String?,
         fullName: String,
         email: String,
         accessRole: AccessRole,
         department: String,
-        active: Boolean
+        active: Boolean,
+        jobPosition: JobPosition = JobPosition.fromRole(accessRole),
+        unitId: String = DefaultOrgCatalog.ALL_UNITS_ID
     ) {
         if (!requireSuperAdmin()) return
         val msg = if (existingId.isNullOrBlank()) "Correo autorizado agregado." else "Usuario actualizado."
         runMutation(msg) {
-            repository.saveDirectoryUser(existingId, fullName, email, accessRole, department, active)
+            repository.saveDirectoryUser(existingId, fullName, email, accessRole, department, active, jobPosition, unitId)
         }
     }
 
@@ -263,11 +315,119 @@ class EvasoftViewModel(
         }
     }
 
+    // --- Workplace Form Records ---
+    fun saveFormRecord(
+        existingId: String?,
+        templateType: FormTemplateType,
+        existingFolioCode: String?,
+        title: String,
+        department: String,
+        preparedBy: String,
+        recordDate: String,
+        status: FormStatus,
+        fields: Map<String, String>,
+        checklistStates: Map<String, Boolean>,
+        observations: String?,
+        signatureConfirmed: Boolean
+    ) {
+        val msg = if (existingId.isNullOrBlank()) "Formato guardado en la nube." else "Formato actualizado."
+        runMutation(msg) {
+            workplaceRepository.saveFormRecord(
+                existingId, templateType, existingFolioCode, title, department,
+                preparedBy, recordDate, status, fields, checklistStates, observations, signatureConfirmed
+            )
+        }
+    }
+
+    fun updateFormStatus(formId: String, status: FormStatus) {
+        runMutation("Formato marcado como ${status.label}.") {
+            workplaceRepository.updateFormStatus(formId, status)
+        }
+    }
+
+    fun deleteFormRecord(formId: String) {
+        if (!requireSuperAdmin()) return
+        runMutation("Formato eliminado.") { workplaceRepository.deleteFormRecord(formId) }
+    }
+
+    fun exportFormPdf(context: Context, record: FormRecord, shareAfter: Boolean = true) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ReportExporter.exportFormPdf(context, record)
+                    .onSuccess { result ->
+                        _lastExport.value = result
+                        _messages.emit("PDF guardado en ${result.displayPath}")
+                        if (shareAfter) {
+                            ReportExporter.launchShareIntent(context, result)
+                        }
+                    }
+                    .onFailure {
+                        _messages.emit("No se pudo generar PDF: ${it.localizedMessage ?: "Error"}")
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    // --- Learning Modules & Progress ---
+    fun saveLearningModule(
+        existingId: String?,
+        title: String,
+        category: LearningCategory,
+        level: LearningLevel,
+        durationMinutes: Int,
+        summary: String,
+        steps: List<String>,
+        keyPoints: List<String>,
+        quizQuestion: String,
+        quizOptions: List<String>,
+        quizCorrectIndex: Int
+    ) {
+        val levelAllowed = (_accessState.value as? AccessCheckState.Authorized)?.session?.accessLevel?.canAccess(AccessLevel.GERENCIA) == true
+        if (!levelAllowed) {
+            _messages.tryEmit("Solo Dirección o Gerencia puede publicar cursos y recetarios.")
+            return
+        }
+        val msg = if (existingId.isNullOrBlank()) "Módulo de aprendizaje publicado." else "Módulo actualizado."
+        runMutation(msg) {
+            workplaceRepository.saveLearningModule(
+                existingId, title, category, level, durationMinutes, summary,
+                steps, keyPoints, quizQuestion, quizOptions, quizCorrectIndex
+            )
+        }
+    }
+
+    fun deleteLearningModule(moduleId: String) {
+        if (!requireSuperAdmin()) return
+        runMutation("Módulo eliminado.") { workplaceRepository.deleteLearningModule(moduleId) }
+    }
+
+    fun recordModuleProgress(moduleId: String, completed: Boolean, quizScore: Int) {
+        val msg = if (completed) "¡Módulo completado y guardado en tu perfil!" else "Avance guardado."
+        runMutation(msg) {
+            workplaceRepository.saveLearningProgress(moduleId, completed, quizScore)
+        }
+    }
+
     // --- Cloud Seed & Reports ---
     fun seedInitialData() {
         if (!requireSuperAdmin()) return
-        runMutation("Datos iniciales cargados en Firestore.") {
-            repository.seedInitialData()
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val core = repository.seedInitialData()
+                val wp = workplaceRepository.seedWorkplaceContent()
+                if (core.isSuccess && wp.isSuccess) {
+                    _messages.emit("Datos iniciales, formatos y capacitación cargados en Firestore.")
+                } else {
+                    val err = core.exceptionOrNull() ?: wp.exceptionOrNull()
+                    _messages.emit(friendlyFirestoreMessage(err ?: IllegalStateException("Error al cargar datos")))
+                }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 

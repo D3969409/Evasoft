@@ -56,39 +56,55 @@ class EvasoftRepository(
             return AccessCheckState.Authorized(
                 ActiveMemberSession(
                     uid = user.uid,
-                    displayName = user.displayName?.ifBlank { "Súper Administrador" } ?: "Súper Administrador",
+                    displayName = user.displayName?.ifBlank { "Dirección General" } ?: "Dirección General",
                     email = email,
                     role = AccessRole.SUPER_ADMIN,
-                    isSuperAdmin = true
+                    isSuperAdmin = true,
+                    jobPosition = JobPosition.DIRECCION,
+                    unitId = DefaultOrgCatalog.ALL_UNITS_ID
                 )
             )
         }
 
         return try {
-            val path = allowedEmailsCol.document(email).path
             val snap = allowedEmailsCol.document(email).get().await()
             if (!snap.exists()) {
                 AccessCheckState.Denied(
                     email,
-                    "Tu correo no está registrado en la base de datos de empleados de Grupo Evasoft. Pide al Súper Administrador ($SUPER_ADMIN_EMAIL) que agregue tu correo."
+                    "Tu correo no está registrado en la base de datos de empleados de Grupo Evasoft. Pide a Dirección ($SUPER_ADMIN_EMAIL) que agregue tu correo."
                 )
             } else {
                 val active = snap.getBoolean("active") == true
                 if (!active) {
                     AccessCheckState.Denied(
                         email,
-                        "Tu acceso como empleado está suspendido temporalmente. Contacta al Súper Administrador."
+                        "Tu acceso como empleado está suspendido temporalmente. Contacta a Dirección."
                     )
                 } else {
-                    val role = AccessRole.fromRaw(snap.getString("accessRole"))
+                    val rawRole = AccessRole.fromRaw(snap.getString("accessRole"))
+                    val effectiveRole = if (rawRole == AccessRole.SUPER_ADMIN) AccessRole.ADMIN else rawRole
+                    val rawPos = snap.getString("jobPosition")
+                    val position = if (!rawPos.isNullOrBlank()) {
+                        val parsed = JobPosition.fromRaw(rawPos)
+                        if (parsed == JobPosition.DIRECCION) JobPosition.GERENTE_OPERACIONES else parsed
+                    } else {
+                        JobPosition.fromRole(effectiveRole)
+                    }
+                    val rawUnit = snap.getString("unitId")?.takeIf { it.isNotBlank() }
+                    val effectiveUnit = when {
+                        position.level.canAccess(AccessLevel.GERENCIA) -> rawUnit ?: DefaultOrgCatalog.ALL_UNITS_ID
+                        else -> rawUnit?.takeIf { it != DefaultOrgCatalog.ALL_UNITS_ID } ?: "dk_box"
+                    }
                     val name = snap.getString("fullName")?.ifBlank { user.displayName ?: email } ?: email
                     AccessCheckState.Authorized(
                         ActiveMemberSession(
                             uid = user.uid,
                             displayName = name,
                             email = email,
-                            role = if (role == AccessRole.SUPER_ADMIN) AccessRole.ADMIN else role,
-                            isSuperAdmin = false
+                            role = effectiveRole,
+                            isSuperAdmin = false,
+                            jobPosition = position,
+                            unitId = effectiveUnit
                         )
                     )
                 }
@@ -226,11 +242,17 @@ class EvasoftRepository(
         fullName: String,
         role: AccessRole,
         active: Boolean,
-        employeeId: String? = null
+        employeeId: String? = null,
+        jobPosition: JobPosition = JobPosition.fromRole(role),
+        unitId: String = if (jobPosition.level.canAccess(AccessLevel.GERENCIA)) DefaultOrgCatalog.ALL_UNITS_ID else "dk_box"
     ) {
         val prevEmail = normalizeEmail(previousEmailRaw)
         val newEmail = normalizeEmail(emailRaw)
-        val effectiveRole = if (role == AccessRole.SUPER_ADMIN) AccessRole.ADMIN.name else role.name
+        val safePosition = if (jobPosition == JobPosition.DIRECCION) JobPosition.GERENTE_OPERACIONES else jobPosition
+        val effectiveRole = safePosition.firestoreRole.name
+        val cleanUnit = unitId.trim().take(60).ifEmpty {
+            if (safePosition.level.canAccess(AccessLevel.GERENCIA)) DefaultOrgCatalog.ALL_UNITS_ID else "dk_box"
+        }
 
         if (prevEmail != null && prevEmail != newEmail && prevEmail != SUPER_ADMIN_EMAIL) {
             runCatching { allowedEmailsCol.document(prevEmail).delete().await() }
@@ -244,6 +266,8 @@ class EvasoftRepository(
                     "email" to newEmail,
                     "fullName" to fullName.trim().take(100),
                     "accessRole" to effectiveRole,
+                    "jobPosition" to safePosition.name,
+                    "unitId" to cleanUnit,
                     "active" to active,
                     "createdAt" to ts,
                     "updatedAt" to ts
@@ -254,6 +278,8 @@ class EvasoftRepository(
                 val updates = mutableMapOf<String, Any>(
                     "fullName" to fullName.trim().take(100),
                     "accessRole" to effectiveRole,
+                    "jobPosition" to safePosition.name,
+                    "unitId" to cleanUnit,
                     "active" to active,
                     "updatedAt" to ts
                 )
@@ -272,17 +298,23 @@ class EvasoftRepository(
         department: String,
         email: String?,
         phone: String?,
-        active: Boolean
+        active: Boolean,
+        jobPosition: JobPosition = JobPosition.COCINERO,
+        unitId: String = "dk_box"
     ): Result<Unit> {
         var path = employeesCol.path
         return try {
             val uid = requireUid()
             val cleanCode = code.trim().uppercase().take(30)
             val cleanName = fullName.trim().take(100)
-            val cleanRole = roleTitle.trim().take(80)
-            val cleanDept = department.trim().take(60)
+            val cleanRole = roleTitle.trim().ifEmpty { jobPosition.label }.take(80)
+            val cleanDept = department.trim().ifEmpty { DefaultOrgCatalog.unitName(unitId) }.take(60)
             val cleanEmail = email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.take(120)
             val cleanPhone = phone?.trim()?.takeIf { it.isNotEmpty() }?.take(40)
+            val safePosition = if (jobPosition == JobPosition.DIRECCION) JobPosition.GERENTE_OPERACIONES else jobPosition
+            val cleanUnit = unitId.trim().take(60).ifEmpty {
+                if (safePosition.level.canAccess(AccessLevel.GERENCIA)) DefaultOrgCatalog.ALL_UNITS_ID else "dk_box"
+            }
             require(cleanCode.isNotEmpty() && cleanName.length >= 2 && cleanRole.isNotEmpty() && cleanDept.isNotEmpty()) {
                 "Completa los campos obligatorios del empleado."
             }
@@ -303,6 +335,8 @@ class EvasoftRepository(
                     "fullName" to cleanName,
                     "roleTitle" to cleanRole,
                     "department" to cleanDept,
+                    "jobPosition" to safePosition.name,
+                    "unitId" to cleanUnit,
                     "active" to active,
                     "createdBy" to uid,
                     "createdAt" to ts,
@@ -320,6 +354,8 @@ class EvasoftRepository(
                     "fullName" to cleanName,
                     "roleTitle" to cleanRole,
                     "department" to cleanDept,
+                    "jobPosition" to safePosition.name,
+                    "unitId" to cleanUnit,
                     "active" to active,
                     "updatedAt" to ts
                 )
@@ -333,9 +369,11 @@ class EvasoftRepository(
                 emailRaw = cleanEmail,
                 previousEmailRaw = previousEmail,
                 fullName = cleanName,
-                role = AccessRole.OPERADOR,
+                role = safePosition.firestoreRole,
                 active = active,
-                employeeId = targetId
+                employeeId = targetId,
+                jobPosition = safePosition,
+                unitId = cleanUnit
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -587,19 +625,31 @@ class EvasoftRepository(
         email: String,
         accessRole: AccessRole,
         department: String,
-        active: Boolean
+        active: Boolean,
+        jobPosition: JobPosition = JobPosition.fromRole(accessRole),
+        unitId: String = DefaultOrgCatalog.ALL_UNITS_ID
     ): Result<Unit> {
         var path = directoryUsersCol.path
         return try {
             val uid = requireUid()
             val cleanName = fullName.trim().take(100)
             val cleanEmail = email.trim().lowercase().take(120)
-            val cleanDept = department.trim().take(60)
+            val cleanDept = department.trim().ifEmpty { jobPosition.label }.take(60)
             require(cleanName.length >= 2 && emailRegex.matches(cleanEmail) && cleanDept.isNotEmpty()) {
                 "Ingresa nombre completo, correo de Google válido y área."
             }
-            val effectiveRole = if (cleanEmail == SUPER_ADMIN_EMAIL) AccessRole.SUPER_ADMIN else {
-                if (accessRole == AccessRole.SUPER_ADMIN) AccessRole.ADMIN else accessRole
+            val safePosition = if (cleanEmail == SUPER_ADMIN_EMAIL) {
+                JobPosition.DIRECCION
+            } else if (jobPosition == JobPosition.DIRECCION) {
+                JobPosition.GERENTE_OPERACIONES
+            } else {
+                jobPosition
+            }
+            val effectiveRole = if (cleanEmail == SUPER_ADMIN_EMAIL) AccessRole.SUPER_ADMIN else safePosition.firestoreRole
+            val cleanUnit = if (cleanEmail == SUPER_ADMIN_EMAIL) DefaultOrgCatalog.ALL_UNITS_ID else {
+                unitId.trim().take(60).ifEmpty {
+                    if (safePosition.level.canAccess(AccessLevel.GERENCIA)) DefaultOrgCatalog.ALL_UNITS_ID else "dk_box"
+                }
             }
             val ts = FieldValue.serverTimestamp()
             val targetId = existingId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
@@ -612,6 +662,8 @@ class EvasoftRepository(
                         "fullName" to cleanName,
                         "email" to cleanEmail,
                         "accessRole" to effectiveRole.name,
+                        "jobPosition" to safePosition.name,
+                        "unitId" to cleanUnit,
                         "department" to cleanDept,
                         "active" to if (cleanEmail == SUPER_ADMIN_EMAIL) true else active,
                         "createdBy" to uid,
@@ -627,6 +679,8 @@ class EvasoftRepository(
                         "fullName" to cleanName,
                         "email" to cleanEmail,
                         "accessRole" to effectiveRole.name,
+                        "jobPosition" to safePosition.name,
+                        "unitId" to cleanUnit,
                         "department" to cleanDept,
                         "active" to if (cleanEmail == SUPER_ADMIN_EMAIL) true else active,
                         "updatedAt" to ts
@@ -640,7 +694,9 @@ class EvasoftRepository(
                 previousEmailRaw = prevEmail,
                 fullName = cleanName,
                 role = effectiveRole,
-                active = active
+                active = active,
+                jobPosition = safePosition,
+                unitId = cleanUnit
             )
             Result.success(Unit)
         } catch (e: CancellationException) {

@@ -7,7 +7,7 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // --- Identity & Allowlist Helpers ---
+    // --- Identity, Allowlist & 4-Tier RBAC Helpers ---
     function isSignedIn() {
       return request.auth != null &&
         'email' in request.auth.token &&
@@ -23,16 +23,53 @@ service cloud.firestore {
       return isSignedIn() && authEmail() == 'boxburguertgz@gmail.com';
     }
 
+    function isDireccion() {
+      return isSuperAdmin();
+    }
+
+    function memberPath() {
+      return /databases/$(database)/documents/workspaces/evasoft/allowedEmails/$(authEmail());
+    }
+
     function isAuthorizedEmployee() {
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/workspaces/evasoft/allowedEmails/$(authEmail())) &&
-        get(/databases/$(database)/documents/workspaces/evasoft/allowedEmails/$(authEmail())).data.active == true;
+        exists(memberPath()) &&
+        get(memberPath()).data.active == true;
+    }
+
+    function memberData() {
+      return get(memberPath()).data;
+    }
+
+    function memberRole() {
+      return memberData().get('accessRole', 'OPERADOR');
+    }
+
+    function memberUnitId() {
+      return memberData().get('unitId', 'dk_box');
+    }
+
+    function isGerenciaOrAbove() {
+      return isDireccion() || (isAuthorizedEmployee() && memberRole() == 'ADMIN');
+    }
+
+    function isJefaturaOrAbove() {
+      return isDireccion() || (isAuthorizedEmployee() && memberRole() in ['ADMIN', 'SUPERVISOR']);
     }
 
     function isWorkspaceMember() {
-      return isSuperAdmin() || isAuthorizedEmployee();
+      return isDireccion() || isAuthorizedEmployee();
     }
 
+    function canReadUnitDoc(unitId) {
+      return isGerenciaOrAbove() || (isAuthorizedEmployee() && unitId == memberUnitId());
+    }
+
+    function canWriteUnitDoc(unitId) {
+      return isGerenciaOrAbove() || (isAuthorizedEmployee() && unitId == memberUnitId());
+    }
+
+    // --- Primitive Validators ---
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -65,12 +102,60 @@ service cloud.firestore {
       return role is string && role in ['ADMIN', 'SUPERVISOR', 'OPERADOR'];
     }
 
+    function isValidJobPosition(pos) {
+      return pos is string && pos in [
+        'DIRECCION',
+        'GERENTE_OPERACIONES',
+        'GERENTE_ADMINISTRATIVO',
+        'JEFE_COCINA',
+        'SUB_JEFE_COCINA',
+        'COCINERO',
+        'AUX_COCINA'
+      ];
+    }
+
+    function isValidOptionalJobPosition(data) {
+      return !('jobPosition' in data) || isValidJobPosition(data.jobPosition);
+    }
+
     function isValidGoalStatus(status) {
       return status is string && status in ['ACTIVA', 'COMPLETADA', 'PAUSADA'];
     }
 
     function isValidFolioStatus(status) {
       return status is string && status in ['PENDIENTE', 'EN_REVISION', 'APROBADO', 'RECHAZADO'];
+    }
+
+    function isValidFormTemplate(template) {
+      return template is string && template in [
+        'VIATICOS',
+        'ORDEN_SERVICIO',
+        'BITACORA_DIARIA',
+        'CHECKLIST_APERTURA',
+        'ENTREGA_EQUIPO',
+        'MINUTA_REUNION'
+      ];
+    }
+
+    function isValidFormStatus(status) {
+      return status is string && status in ['BORRADOR', 'ENVIADO', 'APROBADO', 'OBSERVADO'];
+    }
+
+    function isValidLearningCategory(category) {
+      return category is string && category in [
+        'RECETARIOS',
+        'NOM_251',
+        'INDUCCION',
+        'OPERACIONES',
+        'FORMATOS',
+        'SEGURIDAD',
+        'CALIDAD',
+        'SOPORTE_TI'
+      ];
+    }
+
+    function isValidLearningLevel(level) {
+      return level is string && level in ['BASICO', 'INTERMEDIO', 'AVANZADO'];
     }
 
     // --- Entity Validation Blueprints ---
@@ -85,6 +170,8 @@ service cloud.firestore {
       return data.email is string && data.email == emailId &&
         data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
         isValidEmployeeRole(data.accessRole) &&
+        isValidOptionalJobPosition(data) &&
+        isValidOptionalString(data, 'unitId', 60) &&
         data.active is bool &&
         isValidOptionalString(data, 'employeeId', 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -96,6 +183,8 @@ service cloud.firestore {
         data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
         data.roleTitle is string && data.roleTitle.size() >= 1 && data.roleTitle.size() <= 80 &&
         data.department is string && data.department.size() >= 1 && data.department.size() <= 60 &&
+        isValidOptionalJobPosition(data) &&
+        isValidOptionalString(data, 'unitId', 60) &&
         data.active is bool &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidOptionalString(data, 'email', 120) &&
@@ -136,8 +225,216 @@ service cloud.firestore {
       return data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
         isValidAccessRole(data.accessRole) &&
+        isValidOptionalJobPosition(data) &&
+        isValidOptionalString(data, 'unitId', 60) &&
         data.department is string && data.department.size() >= 1 && data.department.size() <= 60 &&
         data.active is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFormRecord(data) {
+      return isValidFormTemplate(data.templateType) &&
+        data.folioCode is string && data.folioCode.size() >= 2 && data.folioCode.size() <= 40 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 60 &&
+        data.preparedBy is string && data.preparedBy.size() >= 2 && data.preparedBy.size() <= 100 &&
+        data.recordDate is string && data.recordDate.size() >= 4 && data.recordDate.size() <= 30 &&
+        isValidFormStatus(data.status) &&
+        data.fields is map && data.fields.size() <= 20 &&
+        data.checklistStates is map && data.checklistStates.size() <= 25 &&
+        isValidOptionalString(data, 'observations', 1000) &&
+        data.signatureConfirmed is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLearningModule(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        isValidLearningCategory(data.category) &&
+        isValidLearningLevel(data.level) &&
+        data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 300 &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 400 &&
+        data.steps is list && data.steps.size() >= 1 && data.steps.size() <= 20 && data.steps[0] is string &&
+        data.keyPoints is list && data.keyPoints.size() <= 15 && (data.keyPoints.size() == 0 || data.keyPoints[0] is string) &&
+        data.quizQuestion is string && data.quizQuestion.size() >= 4 && data.quizQuestion.size() <= 240 &&
+        data.quizOptions is list && data.quizOptions.size() >= 2 && data.quizOptions.size() <= 5 && data.quizOptions[0] is string &&
+        data.quizCorrectIndex is number && data.quizCorrectIndex >= 0 && data.quizCorrectIndex < data.quizOptions.size() &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLearningProgress(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 120 &&
+        data.moduleId is string && data.moduleId.size() >= 1 && data.moduleId.size() <= 128 &&
+        data.completed is bool &&
+        data.quizScore is number && data.quizScore >= 0 && data.quizScore <= 100 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBusinessUnit(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 40 &&
+        data.weeklySalesGoal is number && data.weeklySalesGoal >= 0 && data.weeklySalesGoal <= 100000000 &&
+        data.prodCostTargetPct is number && data.prodCostTargetPct >= 0 && data.prodCostTargetPct <= 100 &&
+        data.appTaxPct is number && data.appTaxPct >= 0 && data.appTaxPct <= 100 &&
+        data.indirectCostPct is number && data.indirectCostPct >= 0 && data.indirectCostPct <= 100 &&
+        data.rentPct is number && data.rentPct >= 0 && data.rentPct <= 100 &&
+        data.staffFoodPct is number && data.staffFoodPct >= 0 && data.staffFoodPct <= 100 &&
+        data.payrollPct is number && data.payrollPct >= 0 && data.payrollPct <= 100 &&
+        data.minAppRating is number && data.minAppRating >= 0 && data.minAppRating <= 5 &&
+        data.maxWeeklyComplaints is number && data.maxWeeklyComplaints >= 0 && data.maxWeeklyComplaints <= 1000 &&
+        data.hasAppChannels is bool &&
+        data.stores is list && data.stores.size() <= 40 &&
+        data.active is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDailyCut(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.folioCode is string && data.folioCode.size() >= 2 && data.folioCode.size() <= 40 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.shift is string && data.shift.size() >= 1 && data.shift.size() <= 40 &&
+        data.storeSales is map && data.storeSales.size() <= 40 &&
+        data.cashPhysicalReceived is number && data.cashPhysicalReceived >= 0 && data.cashPhysicalReceived <= 100000000 &&
+        data.bankTransferReceived is number && data.bankTransferReceived >= 0 && data.bankTransferReceived <= 100000000 &&
+        data.terminalCardReceived is number && data.terminalCardReceived >= 0 && data.terminalCardReceived <= 100000000 &&
+        data.supplierExpenses is map && data.supplierExpenses.size() <= 30 &&
+        data.appRatingAvg is number && data.appRatingAvg >= 0 && data.appRatingAvg <= 5 &&
+        data.complaintsCount is number && data.complaintsCount >= 0 && data.complaintsCount <= 5000 &&
+        data.deliveredBy is string && data.deliveredBy.size() <= 100 &&
+        data.receivedBy is string && data.receivedBy.size() <= 100 &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPreliminaryCut(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.folioCode is string && data.folioCode.size() >= 2 && data.folioCode.size() <= 40 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.shift is string && data.shift.size() >= 1 && data.shift.size() <= 40 &&
+        data.openingCash is number && data.openingCash >= 0 && data.openingCash <= 10000000 &&
+        data.lastOrderNumbers is map && data.lastOrderNumbers.size() <= 40 &&
+        data.closingCashDelivered is number && data.closingCashDelivered >= 0 && data.closingCashDelivered <= 10000000 &&
+        isValidOptionalString(data, 'withdrawalsNotes', 1000) &&
+        data.deliveredBy is string && data.deliveredBy.size() <= 100 &&
+        data.receivedBy is string && data.receivedBy.size() <= 100 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCedisOrder(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.folioCode is string && data.folioCode.size() >= 2 && data.folioCode.size() <= 40 &&
+        data.requestDate is string && data.requestDate.size() >= 8 && data.requestDate.size() <= 20 &&
+        data.deliveryDate is string && data.deliveryDate.size() <= 20 &&
+        data.status is string && data.status in ['SOLICITADO', 'AUTORIZADO', 'ENTREGADO'] &&
+        data.items is map && data.items.size() <= 250 &&
+        data.extraordinaryItems is list && data.extraordinaryItems.size() <= 20 &&
+        data.estimatedTotalCost is number && data.estimatedTotalCost >= 0 && data.estimatedTotalCost <= 100000000 &&
+        isValidOptionalString(data, 'observations', 1500) &&
+        data.requestedBy is string && data.requestedBy.size() <= 100 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
+        data.authorizedBy is string && data.authorizedBy.size() <= 100 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUnitCost(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.servicesCost is number && data.servicesCost >= 0 && data.servicesCost <= 10000000 &&
+        data.rentCost is number && data.rentCost >= 0 && data.rentCost <= 10000000 &&
+        data.indirectCost is number && data.indirectCost >= 0 && data.indirectCost <= 10000000 &&
+        data.payrollCost is number && data.payrollCost >= 0 && data.payrollCost <= 10000000 &&
+        data.staffFoodCost is number && data.staffFoodCost >= 0 && data.staffFoodCost <= 10000000 &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidShiftChecklist(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.type is string && data.type in ['APERTURA', 'INTERMEDIO', 'CIERRE'] &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        isValidOptionalString(data, 'dayLabel', 30) &&
+        data.checkedItems is map && data.checkedItems.size() <= 100 &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.completedBy is string && data.completedBy.size() <= 100 &&
+        isValidOptionalString(data, 'reviewedBy', 100) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSupervisionVisit(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.supervisorName is string && data.supervisorName.size() >= 2 && data.supervisorName.size() <= 100 &&
+        data.equipmentList is list && data.equipmentList.size() <= 50 &&
+        data.itemStatuses is map && data.itemStatuses.size() <= 80 &&
+        data.itemNotes is map && data.itemNotes.size() <= 80 &&
+        data.itemPhotos is map && data.itemPhotos.size() <= 30 &&
+        data.overallScorePct is number && data.overallScorePct >= 0 && data.overallScorePct <= 100 &&
+        isValidOptionalString(data, 'summary', 1500) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128 &&
+        data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 100 &&
+        isValidJobPosition(data.jobPosition) &&
+        data.status is string && data.status in ['PRESENTE', 'RETARDO', 'FALTA', 'DESCANSO', 'INCAPACIDAD'] &&
+        data.dailyWage is number && data.dailyWage >= 0 && data.dailyWage <= 100000 &&
+        data.extraPay is number && data.extraPay >= 0 && data.extraPay <= 100000 &&
+        data.deduction is number && data.deduction >= 0 && data.deduction <= 100000 &&
+        isValidOptionalString(data, 'notes', 500) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStaffCredit(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128 &&
+        data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 100 &&
+        data.type is string && data.type in ['CONSUMO', 'CREDITO', 'ABONO'] &&
+        data.concept is string && data.concept.size() >= 2 && data.concept.size() <= 160 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 1000000 &&
+        data.settled is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidWorkTask(data) {
+      return data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 60 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 100 &&
+        data.assignedTo is string && data.assignedTo.size() >= 1 && data.assignedTo.size() <= 100 &&
+        data.dueDate is string && data.dueDate.size() <= 20 &&
+        data.priority is string && data.priority in ['ALTA', 'MEDIA', 'BAJA'] &&
+        data.status is string && data.status in ['PENDIENTE', 'EN_PROCESO', 'TRASPASADA', 'COMPLETADA'] &&
+        data.transferHistory is list && data.transferHistory.size() <= 30 &&
+        isValidOptionalString(data, 'evidencePhotoBase64', 120000) &&
+        isValidOptionalString(data, 'completionNote', 1000) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -148,12 +445,12 @@ service cloud.firestore {
       allow get: if isWorkspaceMember();
       allow list: if false;
 
-      allow create: if isSuperAdmin() &&
+      allow create: if isDireccion() &&
         incoming().keys().hasAll(['companyName', 'superAdminEmail', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['companyName', 'superAdminEmail', 'createdAt', 'updatedAt']) &&
         isValidWorkspaceMeta(incoming());
 
-      allow update: if isSuperAdmin() &&
+      allow update: if isDireccion() &&
         isValidWorkspaceMeta(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().superAdminEmail == existing().superAdminEmail &&
@@ -163,56 +460,55 @@ service cloud.firestore {
 
       // Allowlist of authorized employee Google emails
       match /allowedEmails/{emailId} {
-        // Any verified Google user can read ONLY their own allowlist doc to check access; Super Admin can read/list all.
-        allow get: if isValidEmailDocId(emailId) && (isSuperAdmin() || (isSignedIn() && authEmail() == emailId));
-        allow list: if isSuperAdmin();
+        allow get: if isValidEmailDocId(emailId) && (isDireccion() || (isSignedIn() && authEmail() == emailId));
+        allow list: if isDireccion();
 
-        allow create: if isSuperAdmin() &&
+        allow create: if isDireccion() &&
           isValidEmailDocId(emailId) &&
           emailId != 'boxburguertgz@gmail.com' &&
           incoming().keys().hasAll(['email', 'fullName', 'accessRole', 'active', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['email', 'fullName', 'accessRole', 'employeeId', 'active', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['email', 'fullName', 'accessRole', 'jobPosition', 'unitId', 'employeeId', 'active', 'createdAt', 'updatedAt']) &&
           isValidAllowedEmail(incoming(), emailId);
 
-        allow update: if isSuperAdmin() &&
+        allow update: if isDireccion() &&
           isValidEmailDocId(emailId) &&
           isValidAllowedEmail(incoming(), emailId) &&
           incoming().email == existing().email &&
           incoming().createdAt == existing().createdAt &&
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'accessRole', 'employeeId', 'active', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'accessRole', 'jobPosition', 'unitId', 'employeeId', 'active', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
           );
 
-        allow delete: if isSuperAdmin() && isValidEmailDocId(emailId);
+        allow delete: if isDireccion() && isValidEmailDocId(emailId);
       }
 
-      // Employees (only Super Admin can mutate; all authorized members can read)
+      // Employees (only Dirección mutates; all authorized members read)
       match /employees/{employeeId} {
         allow get: if isWorkspaceMember() && isValidId(employeeId);
         allow list: if isWorkspaceMember();
 
-        allow create: if isSuperAdmin() &&
+        allow create: if isDireccion() &&
           isValidId(employeeId) &&
           incoming().keys().hasAll(['code', 'fullName', 'roleTitle', 'department', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['code', 'fullName', 'roleTitle', 'department', 'email', 'phone', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['code', 'fullName', 'roleTitle', 'department', 'jobPosition', 'unitId', 'email', 'phone', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().createdBy == request.auth.uid &&
           isValidEmployee(incoming());
 
-        allow update: if isSuperAdmin() &&
+        allow update: if isDireccion() &&
           isValidId(employeeId) &&
           isValidEmployee(incoming()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['code', 'fullName', 'roleTitle', 'department', 'email', 'phone', 'active', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['code', 'fullName', 'roleTitle', 'department', 'jobPosition', 'unitId', 'email', 'phone', 'active', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
           );
 
-        allow delete: if isSuperAdmin() && isValidId(employeeId);
+        allow delete: if isDireccion() && isValidId(employeeId);
       }
 
-      // Goals / KPIs (authorized members can read/create/update; only Super Admin can delete)
+      // Goals / KPIs (legacy workspace KPIs)
       match /goals/{goalId} {
         allow get: if isWorkspaceMember() && isValidId(goalId);
         allow list: if isWorkspaceMember();
@@ -234,10 +530,10 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['currentValue', 'status', 'updatedAt'])
           );
 
-        allow delete: if isSuperAdmin() && isValidId(goalId);
+        allow delete: if isDireccion() && isValidId(goalId);
       }
 
-      // Operational Folios (authorized members can read/create/update; only Super Admin can delete)
+      // Operational Folios
       match /folios/{folioId} {
         allow get: if isWorkspaceMember() && isValidId(folioId);
         allow list: if isWorkspaceMember();
@@ -260,32 +556,311 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
 
-        allow delete: if isSuperAdmin() && isValidId(folioId);
+        allow delete: if isDireccion() && isValidId(folioId);
       }
 
-      // Directory Users (only Super Admin can mutate; all authorized members can read)
+      // Directory Users (only Dirección mutates)
       match /directoryUsers/{directoryUserId} {
         allow get: if isWorkspaceMember() && isValidId(directoryUserId);
         allow list: if isWorkspaceMember();
 
-        allow create: if isSuperAdmin() &&
+        allow create: if isDireccion() &&
           isValidId(directoryUserId) &&
           incoming().keys().hasAll(['fullName', 'email', 'accessRole', 'department', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['fullName', 'email', 'accessRole', 'department', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['fullName', 'email', 'accessRole', 'jobPosition', 'unitId', 'department', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().createdBy == request.auth.uid &&
           isValidDirectoryUser(incoming());
 
-        allow update: if isSuperAdmin() &&
+        allow update: if isDireccion() &&
           isValidId(directoryUserId) &&
           isValidDirectoryUser(incoming()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'accessRole', 'department', 'active', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'accessRole', 'jobPosition', 'unitId', 'department', 'active', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
           );
 
-        allow delete: if isSuperAdmin() && isValidId(directoryUserId);
+        allow delete: if isDireccion() && isValidId(directoryUserId);
+      }
+
+      // Form Records & Plantillas
+      match /formRecords/{formRecordId} {
+        allow get: if isWorkspaceMember() && isValidId(formRecordId);
+        allow list: if isWorkspaceMember();
+
+        allow create: if isWorkspaceMember() &&
+          isValidId(formRecordId) &&
+          incoming().keys().hasAll(['templateType', 'folioCode', 'title', 'department', 'preparedBy', 'recordDate', 'status', 'fields', 'checklistStates', 'signatureConfirmed', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['templateType', 'folioCode', 'title', 'department', 'preparedBy', 'recordDate', 'status', 'fields', 'checklistStates', 'observations', 'signatureConfirmed', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidFormRecord(incoming());
+
+        allow update: if isWorkspaceMember() &&
+          isValidId(formRecordId) &&
+          isValidFormRecord(incoming()) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().folioCode == existing().folioCode &&
+          incoming().templateType == existing().templateType &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'department', 'preparedBy', 'recordDate', 'status', 'fields', 'checklistStates', 'observations', 'signatureConfirmed', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
+
+        allow delete: if isDireccion() && isValidId(formRecordId);
+      }
+
+      // Learning Modules (Recetarios, NOM-251 & SOPs): all members read; Gerencia+ creates/updates; Dirección deletes
+      match /learningModules/{moduleId} {
+        allow get: if isWorkspaceMember() && isValidId(moduleId);
+        allow list: if isWorkspaceMember();
+
+        allow create: if isGerenciaOrAbove() &&
+          isValidId(moduleId) &&
+          incoming().keys().hasAll(['title', 'category', 'level', 'durationMinutes', 'summary', 'steps', 'keyPoints', 'quizQuestion', 'quizOptions', 'quizCorrectIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['title', 'category', 'level', 'durationMinutes', 'summary', 'steps', 'keyPoints', 'quizQuestion', 'quizOptions', 'quizCorrectIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidLearningModule(incoming());
+
+        allow update: if isGerenciaOrAbove() &&
+          isValidId(moduleId) &&
+          isValidLearningModule(incoming()) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'level', 'durationMinutes', 'summary', 'steps', 'keyPoints', 'quizQuestion', 'quizOptions', 'quizCorrectIndex', 'updatedAt']);
+
+        allow delete: if isDireccion() && isValidId(moduleId);
+      }
+
+      // Per-user Learning Progress
+      match /learningProgress/{progressId} {
+        allow get: if isValidId(progressId) && (
+          isDireccion() ||
+          (isWorkspaceMember() && (resource == null || resource.data.userId == request.auth.uid))
+        );
+        allow list: if isDireccion() || (isWorkspaceMember() && resource.data.userId == request.auth.uid);
+
+        allow create: if isWorkspaceMember() &&
+          isValidId(progressId) &&
+          incoming().keys().hasAll(['userId', 'userEmail', 'moduleId', 'completed', 'quizScore', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'userEmail', 'moduleId', 'completed', 'quizScore', 'createdAt', 'updatedAt']) &&
+          incoming().userId == request.auth.uid &&
+          isValidLearningProgress(incoming());
+
+        allow update: if isWorkspaceMember() &&
+          isValidId(progressId) &&
+          isValidLearningProgress(incoming()) &&
+          existing().userId == request.auth.uid &&
+          incoming().userId == request.auth.uid &&
+          incoming().moduleId == existing().moduleId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'quizScore', 'updatedAt']);
+
+        allow delete: if isDireccion() && isValidId(progressId);
+      }
+
+      // Business Units (4 units + customizable brands/stores & targets): all members read; Dirección mutates
+      match /businessUnits/{unitId} {
+        allow get: if isWorkspaceMember() && isValidId(unitId);
+        allow list: if isWorkspaceMember();
+
+        allow create: if isDireccion() && isValidId(unitId) && isValidBusinessUnit(incoming());
+        allow update: if isDireccion() &&
+          isValidId(unitId) &&
+          isValidBusinessUnit(incoming()) &&
+          incoming().createdAt == existing().createdAt;
+        allow delete: if isDireccion() && isValidId(unitId);
+      }
+
+      // Daily Values Cuts (Corte del Día): Jefatura+ only (Cocina denied!)
+      match /dailyCuts/{cutId} {
+        allow get: if isJefaturaOrAbove() && isValidId(cutId) && canReadUnitDoc(resource.data.unitId);
+        allow list: if isGerenciaOrAbove() || (isJefaturaOrAbove() && resource.data.unitId == memberUnitId());
+
+        allow create: if isJefaturaOrAbove() &&
+          isValidId(cutId) &&
+          canWriteUnitDoc(incoming().unitId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidDailyCut(incoming());
+
+        allow update: if isJefaturaOrAbove() &&
+          isValidId(cutId) &&
+          canWriteUnitDoc(existing().unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidDailyCut(incoming());
+
+        allow delete: if isDireccion() && isValidId(cutId);
+      }
+
+      // Preliminary Cash Cards (Tarjeta de Corte de Caja): all roles scoped by unit
+      match /preliminaryCuts/{cardId} {
+        allow get: if isWorkspaceMember() && isValidId(cardId) && canReadUnitDoc(resource.data.unitId);
+        allow list: if isGerenciaOrAbove() || (isWorkspaceMember() && resource.data.unitId == memberUnitId());
+
+        allow create: if isWorkspaceMember() &&
+          isValidId(cardId) &&
+          canWriteUnitDoc(incoming().unitId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidPreliminaryCut(incoming());
+
+        allow update: if isWorkspaceMember() &&
+          isValidId(cardId) &&
+          canWriteUnitDoc(existing().unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidPreliminaryCut(incoming());
+
+        allow delete: if isDireccion() && isValidId(cardId);
+      }
+
+      // CEDIS Orders: all roles scoped by unit
+      match /cedisOrders/{orderId} {
+        allow get: if isWorkspaceMember() && isValidId(orderId) && canReadUnitDoc(resource.data.unitId);
+        allow list: if isGerenciaOrAbove() || (isWorkspaceMember() && resource.data.unitId == memberUnitId());
+
+        allow create: if isWorkspaceMember() &&
+          isValidId(orderId) &&
+          canWriteUnitDoc(incoming().unitId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidCedisOrder(incoming());
+
+        allow update: if isWorkspaceMember() &&
+          isValidId(orderId) &&
+          canWriteUnitDoc(existing().unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidCedisOrder(incoming());
+
+        allow delete: if isDireccion() && isValidId(orderId);
+      }
+
+      // Real Operating Costs (for P&L): Gerencia+ reads; Dirección mutates
+      match /unitCosts/{costId} {
+        allow get: if isGerenciaOrAbove() && isValidId(costId);
+        allow list: if isGerenciaOrAbove();
+
+        allow create: if isDireccion() &&
+          isValidId(costId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidUnitCost(incoming());
+
+        allow update: if isDireccion() &&
+          isValidId(costId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidUnitCost(incoming());
+
+        allow delete: if isDireccion() && isValidId(costId);
+      }
+
+      // Shift Checklists (Apertura, Intermedio, Cierre): all roles scoped by unit
+      match /shiftChecklists/{checklistId} {
+        allow get: if isWorkspaceMember() && isValidId(checklistId) && canReadUnitDoc(resource.data.unitId);
+        allow list: if isGerenciaOrAbove() || (isWorkspaceMember() && resource.data.unitId == memberUnitId());
+
+        allow create: if isWorkspaceMember() &&
+          isValidId(checklistId) &&
+          canWriteUnitDoc(incoming().unitId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidShiftChecklist(incoming());
+
+        allow update: if isWorkspaceMember() &&
+          isValidId(checklistId) &&
+          canWriteUnitDoc(existing().unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidShiftChecklist(incoming());
+
+        allow delete: if isDireccion() && isValidId(checklistId);
+      }
+
+      // Supervision Visits (Gerencia & Dirección only)
+      match /supervisionVisits/{visitId} {
+        allow get: if isGerenciaOrAbove() && isValidId(visitId);
+        allow list: if isGerenciaOrAbove();
+
+        allow create: if isGerenciaOrAbove() &&
+          isValidId(visitId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidSupervisionVisit(incoming());
+
+        allow update: if isGerenciaOrAbove() &&
+          isValidId(visitId) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidSupervisionVisit(incoming());
+
+        allow delete: if isDireccion() && isValidId(visitId);
+      }
+
+      // Attendance & Pre-payroll: Jefatura+ scoped by unit; Dirección deletes
+      match /attendanceRecords/{recordId} {
+        allow get: if isJefaturaOrAbove() && isValidId(recordId) && canReadUnitDoc(resource.data.unitId);
+        allow list: if isGerenciaOrAbove() || (isJefaturaOrAbove() && resource.data.unitId == memberUnitId());
+
+        allow create: if isJefaturaOrAbove() &&
+          isValidId(recordId) &&
+          canWriteUnitDoc(incoming().unitId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidAttendanceRecord(incoming());
+
+        allow update: if isJefaturaOrAbove() &&
+          isValidId(recordId) &&
+          canWriteUnitDoc(existing().unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidAttendanceRecord(incoming());
+
+        allow delete: if isDireccion() && isValidId(recordId);
+      }
+
+      // Staff Credits & Consumptions (Gerencia & Dirección only)
+      match /staffCredits/{creditId} {
+        allow get: if isGerenciaOrAbove() && isValidId(creditId);
+        allow list: if isGerenciaOrAbove();
+
+        allow create: if isGerenciaOrAbove() &&
+          isValidId(creditId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidStaffCredit(incoming());
+
+        allow update: if isGerenciaOrAbove() &&
+          isValidId(creditId) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidStaffCredit(incoming());
+
+        allow delete: if isDireccion() && isValidId(creditId);
+      }
+
+      // Work Tasks with handoff/transfers and photo evidence: all roles scoped by unit
+      match /workTasks/{taskId} {
+        allow get: if isWorkspaceMember() && isValidId(taskId) && canReadUnitDoc(resource.data.unitId);
+        allow list: if isGerenciaOrAbove() || (isWorkspaceMember() && resource.data.unitId == memberUnitId());
+
+        allow create: if isWorkspaceMember() &&
+          isValidId(taskId) &&
+          canWriteUnitDoc(incoming().unitId) &&
+          incoming().createdBy == request.auth.uid &&
+          isValidWorkTask(incoming());
+
+        allow update: if isWorkspaceMember() &&
+          isValidId(taskId) &&
+          canWriteUnitDoc(existing().unitId) &&
+          incoming().unitId == existing().unitId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidWorkTask(incoming());
+
+        allow delete: if isGerenciaOrAbove() && isValidId(taskId);
       }
     }
   }

@@ -15,16 +15,17 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Assignment
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.outlined.PointOfSale
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -62,34 +63,60 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.performSignOut
 import com.example.data.AccessCheckState
+import com.example.data.AccessLevel
+import com.example.data.AppModule
 import com.example.data.EvasoftRepository
+import com.example.data.OpsRepository
 import com.example.data.UiState
+import com.example.data.WorkplaceRepository
 import com.example.ui.EvasoftViewModel
+import com.example.ui.OpsViewModel
 import com.example.ui.components.LoadingStateView
 import com.example.ui.screens.AccessDeniedScreen
+import com.example.ui.screens.AprendizajeScreen
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CedisOrderScreen
+import com.example.ui.screens.ChecklistsScreen
 import com.example.ui.screens.CloudScreen
-import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.CortesCajaScreen
+import com.example.ui.screens.DireccionReportsScreen
 import com.example.ui.screens.EquipoScreen
 import com.example.ui.screens.FoliosScreen
+import com.example.ui.screens.FormatosScreen
 import com.example.ui.screens.MetasScreen
+import com.example.ui.screens.OpsHomeScreen
+import com.example.ui.screens.PersonalNominaScreen
+import com.example.ui.screens.SupervisionScreen
+import com.example.ui.screens.TareasScreen
 import com.example.ui.theme.GrupoEvasoftTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
-enum class EvasoftTab(
+enum class EvasoftDestination(
     val label: String,
     val title: String,
     val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
+    val unselectedIcon: ImageVector,
+    val showOnCompactBar: Boolean,
+    val minLevel: AccessLevel = AccessLevel.COCINA
 ) {
-    HOME("Inicio", "Grupo Evasoft", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard),
-    FOLIOS("Folios", "Folios y Evidencias", Icons.AutoMirrored.Rounded.Assignment, Icons.AutoMirrored.Outlined.Assignment),
-    GOALS("Metas", "Metas y KPIs", Icons.Rounded.Flag, Icons.Outlined.Flag),
-    TEAM("Equipo", "Empleados y Accesos", Icons.Rounded.Group, Icons.Outlined.Group),
-    CLOUD("Nube", "Nube y Reportes", Icons.Rounded.CloudDone, Icons.Outlined.CloudQueue)
+    HOME("Inicio", "Grupo Evasoft", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, true),
+    CORTES("Cortes", "Corte de Caja", Icons.Rounded.PointOfSale, Icons.Outlined.PointOfSale, true),
+    TAREAS("Tareas", "Tareas y Traspasos", Icons.Rounded.TaskAlt, Icons.Outlined.TaskAlt, true),
+    LEARN("Aprender", "Recetarios y NOM-251", Icons.Rounded.School, Icons.Outlined.School, true),
+    FORMS("Formatos", "Formatos y Plantillas", Icons.AutoMirrored.Rounded.Assignment, Icons.AutoMirrored.Outlined.Assignment, true),
+    DIRECCION("Informes", "Informes Dirección", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.DIRECCION),
+    GERENCIA_STATS("Ventas", "Ventas y Costos", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.GERENCIA),
+    CEDIS("CEDIS", "Pedido a CEDIS", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false),
+    CHECKLISTS("Checklists", "Checklists de Turno", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false),
+    SUPERVISION("Supervisión", "Visitas de Supervisión", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.GERENCIA),
+    PERSONAL("Personal", "Asistencia y Pre-nómina", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.JEFATURA),
+    FOLIOS("Folios", "Folios y Evidencias", Icons.AutoMirrored.Rounded.Assignment, Icons.AutoMirrored.Outlined.Assignment, false),
+    GOALS("Metas", "Metas y KPIs", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.JEFATURA),
+    TEAM("Equipo", "Personal y Accesos", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.DIRECCION),
+    CLOUD("Nube", "Nube y Reportes", Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, false, AccessLevel.GERENCIA)
 }
 
 class MainActivity : ComponentActivity() {
@@ -109,9 +136,7 @@ fun AppContent() {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
+        val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
@@ -134,15 +159,23 @@ private fun EvasoftAppShell(userUid: String) {
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val viewModel: EvasoftViewModel = viewModel(
-        key = userUid,
+        key = "core_$userUid",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
-                EvasoftViewModel(repository = EvasoftRepository(db))
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                EvasoftViewModel(EvasoftRepository(db), WorkplaceRepository(db))
+            }
+        }
+    )
+
+    val opsViewModel: OpsViewModel = viewModel(
+        key = "ops_$userUid",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                OpsViewModel(OpsRepository(db), viewModel.accessState)
             }
         }
     )
@@ -152,29 +185,34 @@ private fun EvasoftAppShell(userUid: String) {
     val goalsState by viewModel.goals.collectAsStateWithLifecycle()
     val foliosState by viewModel.folios.collectAsStateWithLifecycle()
     val directoryUsersState by viewModel.directoryUsers.collectAsStateWithLifecycle()
-    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val formRecordsState by viewModel.formRecords.collectAsStateWithLifecycle()
+    val learningModulesState by viewModel.learningModules.collectAsStateWithLifecycle()
+    val learningProgressState by viewModel.learningProgress.collectAsStateWithLifecycle()
+    val coreBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val lastExport by viewModel.lastExport.collectAsStateWithLifecycle()
 
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(viewModel) {
-        viewModel.messages.collect { message ->
-            snackbarHostState.showSnackbar(message)
-        }
-    }
+    val units by opsViewModel.businessUnits.collectAsStateWithLifecycle()
+    val dailyCuts by opsViewModel.dailyCuts.collectAsStateWithLifecycle()
+    val preliminaryCuts by opsViewModel.preliminaryCuts.collectAsStateWithLifecycle()
+    val cedisOrders by opsViewModel.cedisOrders.collectAsStateWithLifecycle()
+    val operatingCosts by opsViewModel.operatingCosts.collectAsStateWithLifecycle()
+    val shiftChecklists by opsViewModel.shiftChecklists.collectAsStateWithLifecycle()
+    val supervisionVisits by opsViewModel.supervisionVisits.collectAsStateWithLifecycle()
+    val attendanceRecords by opsViewModel.attendanceRecords.collectAsStateWithLifecycle()
+    val staffCredits by opsViewModel.staffCredits.collectAsStateWithLifecycle()
+    val workTasks by opsViewModel.workTasks.collectAsStateWithLifecycle()
+    val opsBusy by opsViewModel.isBusy.collectAsStateWithLifecycle()
+    val isBusy = coreBusy || opsBusy
 
-    val doSignOut: () -> Unit = {
-        performSignOut(credentialManager = credentialManager, scope = scope)
-    }
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
+    LaunchedEffect(opsViewModel) { opsViewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
+
+    val doSignOut: () -> Unit = { performSignOut(credentialManager = credentialManager, scope = scope) }
 
     when (val access = accessState) {
         AccessCheckState.Checking -> {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                LoadingStateView()
-            }
-            return
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingStateView() }
         }
 
         is AccessCheckState.Denied -> {
@@ -184,15 +222,43 @@ private fun EvasoftAppShell(userUid: String) {
                 onRetry = { viewModel.verifyAccessAndSeed() },
                 onSignOut = doSignOut
             )
-            return
         }
 
         is AccessCheckState.Authorized -> {
             val session = access.session
-            var currentTab by rememberSaveable { mutableStateOf(EvasoftTab.HOME) }
-            if (currentTab != EvasoftTab.HOME) {
-                BackHandler { currentTab = EvasoftTab.HOME }
+            var currentDest by rememberSaveable { mutableStateOf(EvasoftDestination.HOME) }
+            val employees = (employeesState as? UiState.Success)?.data.orEmpty()
+            val forms = (formRecordsState as? UiState.Success)?.data.orEmpty()
+            val modules = (learningModulesState as? UiState.Success)?.data.orEmpty()
+            val progressList = (learningProgressState as? UiState.Success)?.data.orEmpty()
+            val myCompletedModules = modules.count { m ->
+                progressList.any { it.userId == session.uid && it.moduleId == m.id && it.completed }
             }
+
+            if (currentDest != EvasoftDestination.HOME) {
+                BackHandler { currentDest = EvasoftDestination.HOME }
+            }
+
+            val openModule: (AppModule) -> Unit = { mod ->
+                if (session.accessLevel.canAccess(mod.minLevel)) {
+                    currentDest = when (mod) {
+                        AppModule.DIRECCION_INFORMES -> EvasoftDestination.DIRECCION
+                        AppModule.GERENCIA_ESTADISTICAS -> EvasoftDestination.GERENCIA_STATS
+                        AppModule.PERSONAL_NOMINA, AppModule.ASISTENCIAS -> EvasoftDestination.PERSONAL
+                        AppModule.SUPERVISION -> EvasoftDestination.SUPERVISION
+                        AppModule.CORTE_VALORES, AppModule.CORTE_PRELIMINAR -> EvasoftDestination.CORTES
+                        AppModule.METAS_UNIDAD -> EvasoftDestination.GOALS
+                        AppModule.CHECKLISTS -> EvasoftDestination.CHECKLISTS
+                        AppModule.TAREAS -> EvasoftDestination.TAREAS
+                        AppModule.PEDIDO_CEDIS -> EvasoftDestination.CEDIS
+                        AppModule.APRENDIZAJE -> EvasoftDestination.LEARN
+                        AppModule.EQUIPO -> EvasoftDestination.TEAM
+                        AppModule.NUBE -> EvasoftDestination.CLOUD
+                    }
+                }
+            }
+
+            val compactTabs = remember { EvasoftDestination.entries.filter { it.showOnCompactBar } }
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useRail = maxWidth >= 600.dp
@@ -203,18 +269,17 @@ private fun EvasoftAppShell(userUid: String) {
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         CenterAlignedTopAppBar(
-                            title = {
-                                Text(
-                                    text = currentTab.title,
-                                    style = MaterialTheme.typography.titleLarge
-                                )
+                            navigationIcon = {
+                                if (!currentDest.showOnCompactBar) {
+                                    IconButton(onClick = { currentDest = EvasoftDestination.HOME }) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Regresar a Inicio")
+                                    }
+                                }
                             },
+                            title = { Text(text = currentDest.title, style = MaterialTheme.typography.titleLarge) },
                             actions = {
                                 IconButton(onClick = doSignOut) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                        contentDescription = "Cerrar sesión de Google"
-                                    )
+                                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Cerrar sesión de Google")
                                 }
                             },
                             colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -226,17 +291,12 @@ private fun EvasoftAppShell(userUid: String) {
                     bottomBar = {
                         if (!useRail) {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                                EvasoftTab.entries.forEach { tab ->
-                                    val selected = tab == currentTab
+                                compactTabs.forEach { tab ->
+                                    val selected = tab == currentDest
                                     NavigationBarItem(
                                         selected = selected,
-                                        onClick = { currentTab = tab },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = tab.label
-                                            )
-                                        },
+                                        onClick = { currentDest = tab },
+                                        icon = { Icon(if (selected) tab.selectedIcon else tab.unselectedIcon, contentDescription = tab.label) },
                                         label = { Text(tab.label, maxLines = 1) }
                                     )
                                 }
@@ -244,75 +304,169 @@ private fun EvasoftAppShell(userUid: String) {
                         }
                     }
                 ) { innerPadding ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
+                    Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                         if (useRail) {
                             NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
-                                EvasoftTab.entries.forEach { tab ->
-                                    val selected = tab == currentTab
+                                compactTabs.forEach { tab ->
+                                    val selected = tab == currentDest
                                     NavigationRailItem(
                                         selected = selected,
-                                        onClick = { currentTab = tab },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = tab.label
-                                            )
-                                        },
+                                        onClick = { currentDest = tab },
+                                        icon = { Icon(if (selected) tab.selectedIcon else tab.unselectedIcon, contentDescription = tab.label) },
                                         label = { Text(tab.label, maxLines = 1) }
                                     )
                                 }
                             }
                         }
 
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            val contentModifier = Modifier.widthIn(max = 860.dp)
-                            when (currentTab) {
-                                EvasoftTab.HOME -> DashboardScreen(
-                                    userName = session.displayName,
-                                    isSuperAdmin = session.isSuperAdmin,
-                                    employeesState = employeesState,
-                                    goalsState = goalsState,
-                                    foliosState = foliosState,
-                                    directoryUsersState = directoryUsersState,
-                                    isBusy = isBusy,
-                                    onNavigateFolios = { currentTab = EvasoftTab.FOLIOS },
-                                    onNavigateGoals = { currentTab = EvasoftTab.GOALS },
-                                    onNavigateTeam = { currentTab = EvasoftTab.TEAM },
-                                    onNavigateCloud = { currentTab = EvasoftTab.CLOUD },
-                                    onSeedInitialData = { viewModel.seedInitialData() },
-                                    onExportCsv = { viewModel.exportCsv(context) },
-                                    onExportPdf = { viewModel.exportPdf(context) },
-                                    modifier = contentModifier
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                            val mod = Modifier.widthIn(max = 860.dp)
+                            val safeDest = if (session.accessLevel.canAccess(currentDest.minLevel)) currentDest else EvasoftDestination.HOME
+
+                            when (safeDest) {
+                                EvasoftDestination.HOME -> OpsHomeScreen(
+                                    session = session,
+                                    units = units,
+                                    dailyCuts = dailyCuts,
+                                    preliminaryCuts = preliminaryCuts,
+                                    cedisOrders = cedisOrders,
+                                    operatingCosts = operatingCosts,
+                                    checklists = shiftChecklists,
+                                    attendanceRecords = attendanceRecords,
+                                    tasks = workTasks,
+                                    learningCompleted = myCompletedModules,
+                                    learningTotal = modules.size,
+                                    formsCount = forms.size,
+                                    onOpenModule = openModule,
+                                    onOpenForms = { currentDest = EvasoftDestination.FORMS },
+                                    onOpenFolios = { currentDest = EvasoftDestination.FOLIOS },
+                                    modifier = mod
                                 )
 
-                                EvasoftTab.FOLIOS -> FoliosScreen(
+                                EvasoftDestination.DIRECCION,
+                                EvasoftDestination.GERENCIA_STATS -> DireccionReportsScreen(
+                                    isDireccion = session.accessLevel.canAccess(AccessLevel.DIRECCION),
+                                    units = units,
+                                    dailyCuts = dailyCuts,
+                                    cedisOrders = cedisOrders,
+                                    operatingCosts = operatingCosts,
+                                    attendanceRecords = attendanceRecords,
+                                    isBusy = isBusy,
+                                    onSaveOperatingCost = opsViewModel::saveOperatingCost,
+                                    onUpdateUnit = opsViewModel::updateBusinessUnit,
+                                    onExportPdf = { summary -> opsViewModel.exportIncomeStatementPdf(context, summary) },
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.CORTES -> CortesCajaScreen(
+                                    session = session,
+                                    units = units,
+                                    dailyCuts = dailyCuts,
+                                    preliminaryCuts = preliminaryCuts,
+                                    isBusy = isBusy,
+                                    onSaveDailyCut = opsViewModel::saveDailyCut,
+                                    onSavePreliminaryCut = opsViewModel::savePreliminaryCut,
+                                    onExportDailyPdf = { cut, uName -> opsViewModel.exportDailyCutPdf(context, cut, uName) },
+                                    onExportPrelimPdf = { card, uName -> opsViewModel.exportPreliminaryPdf(context, card, uName) },
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.CEDIS -> CedisOrderScreen(
+                                    session = session,
+                                    units = units,
+                                    orders = cedisOrders,
+                                    isBusy = isBusy,
+                                    onSaveOrder = opsViewModel::saveCedisOrder,
+                                    onExportPdf = { order, uName -> opsViewModel.exportCedisPdf(context, order, uName) },
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.CHECKLISTS -> ChecklistsScreen(
+                                    session = session,
+                                    units = units,
+                                    checklists = shiftChecklists,
+                                    isBusy = isBusy,
+                                    onSaveChecklist = opsViewModel::saveShiftChecklist,
+                                    onExportPdf = { chk, uName -> opsViewModel.exportShiftChecklistPdf(context, chk, uName) },
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.SUPERVISION -> SupervisionScreen(
+                                    session = session,
+                                    units = units,
+                                    visits = supervisionVisits,
+                                    onSaveVisit = opsViewModel::saveSupervisionVisit,
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.PERSONAL -> PersonalNominaScreen(
+                                    session = session,
+                                    units = units,
+                                    employees = employees,
+                                    attendanceRecords = attendanceRecords,
+                                    staffCredits = staffCredits,
+                                    onSaveAttendance = opsViewModel::saveAttendance,
+                                    onSaveCredit = opsViewModel::saveStaffCredit,
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.TAREAS -> TareasScreen(
+                                    session = session,
+                                    units = units,
+                                    employees = employees,
+                                    tasks = workTasks,
+                                    onSaveTask = opsViewModel::saveWorkTask,
+                                    onDeleteTask = opsViewModel::deleteWorkTask,
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.LEARN -> AprendizajeScreen(
+                                    currentUserUid = session.uid,
+                                    isSuperAdmin = session.accessLevel.canAccess(AccessLevel.GERENCIA),
+                                    canDeleteModule = session.accessLevel == AccessLevel.DIRECCION,
+                                    modulesState = learningModulesState,
+                                    progressState = learningProgressState,
+                                    isBusy = isBusy,
+                                    onCompleteModule = viewModel::recordModuleProgress,
+                                    onSaveModule = viewModel::saveLearningModule,
+                                    onDeleteModule = viewModel::deleteLearningModule,
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.FORMS -> FormatosScreen(
+                                    currentUserName = session.displayName,
+                                    isSuperAdmin = session.isSuperAdmin,
+                                    formRecordsState = formRecordsState,
+                                    employees = employees,
+                                    isBusy = isBusy,
+                                    onSaveFormRecord = viewModel::saveFormRecord,
+                                    onUpdateStatus = viewModel::updateFormStatus,
+                                    onDeleteForm = viewModel::deleteFormRecord,
+                                    onExportFormPdf = { viewModel.exportFormPdf(context, it, shareAfter = true) },
+                                    modifier = mod
+                                )
+
+                                EvasoftDestination.FOLIOS -> FoliosScreen(
                                     foliosState = foliosState,
-                                    employees = (employeesState as? UiState.Success)?.data.orEmpty(),
+                                    employees = employees,
                                     isBusy = isBusy,
                                     onSaveFolio = viewModel::saveFolio,
                                     onUpdateStatus = viewModel::updateFolioStatus,
                                     onDeleteFolio = viewModel::deleteFolio,
-                                    modifier = contentModifier
+                                    modifier = mod
                                 )
 
-                                EvasoftTab.GOALS -> MetasScreen(
+                                EvasoftDestination.GOALS -> MetasScreen(
                                     goalsState = goalsState,
                                     isBusy = isBusy,
                                     onSaveGoal = viewModel::saveGoal,
                                     onIncrementGoal = { viewModel.incrementGoal(it) },
                                     onCompleteGoal = { viewModel.markGoalCompleted(it) },
                                     onDeleteGoal = viewModel::deleteGoal,
-                                    modifier = contentModifier
+                                    modifier = mod
                                 )
 
-                                EvasoftTab.TEAM -> EquipoScreen(
+                                EvasoftDestination.TEAM -> EquipoScreen(
                                     isSuperAdmin = session.isSuperAdmin,
                                     employeesState = employeesState,
                                     directoryUsersState = directoryUsersState,
@@ -323,10 +477,10 @@ private fun EvasoftAppShell(userUid: String) {
                                     onSaveDirectoryUser = viewModel::saveDirectoryUser,
                                     onToggleDirectoryUser = viewModel::toggleDirectoryUserActive,
                                     onDeleteDirectoryUser = viewModel::deleteDirectoryUser,
-                                    modifier = contentModifier
+                                    modifier = mod
                                 )
 
-                                EvasoftTab.CLOUD -> CloudScreen(
+                                EvasoftDestination.CLOUD -> CloudScreen(
                                     activeSession = session,
                                     employeesState = employeesState,
                                     goalsState = goalsState,
@@ -338,7 +492,7 @@ private fun EvasoftAppShell(userUid: String) {
                                     onExportCsv = { viewModel.exportCsv(context) },
                                     onExportPdf = { viewModel.exportPdf(context) },
                                     onSignOut = doSignOut,
-                                    modifier = contentModifier
+                                    modifier = mod
                                 )
                             }
                         }

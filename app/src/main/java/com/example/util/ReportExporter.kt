@@ -14,6 +14,7 @@ import androidx.core.content.FileProvider
 import com.example.data.DirectoryUser
 import com.example.data.Employee
 import com.example.data.Folio
+import com.example.data.FormRecord
 import com.example.data.Goal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -277,7 +278,130 @@ object ReportExporter {
         }
     }
 
-    private fun persistAndPrepareShare(
+    suspend fun exportFormPdf(
+        context: Context,
+        record: FormRecord
+    ): Result<ExportResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeCode = record.folioCode.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val fileName = "GrupoEvasoft_${safeCode}_${timestampSlug()}.pdf"
+            val pdf = PdfDocument()
+            val pageWidth = 595
+            val pageHeight = 842
+            val margin = 40f
+
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(15, 76, 129)
+                textSize = 18f
+                isFakeBoldText = true
+            }
+            val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(13, 148, 136)
+                textSize = 12f
+                isFakeBoldText = true
+            }
+            val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(71, 85, 105)
+                textSize = 10f
+                isFakeBoldText = true
+            }
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(15, 23, 42)
+                textSize = 10f
+            }
+            val linePaint = Paint().apply {
+                color = Color.rgb(203, 213, 225)
+                strokeWidth = 1f
+            }
+
+            var pageNumber = 1
+            var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+            var canvas = page.canvas
+            var y = 48f
+
+            fun newPageIfNeeded(needed: Float) {
+                if (y + needed > pageHeight - 50f) {
+                    pdf.finishPage(page)
+                    pageNumber++
+                    page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+                    canvas = page.canvas
+                    y = 48f
+                }
+            }
+
+            val template = record.parsedTemplate
+            canvas.drawText("GRUPO EVASOFT — ${template.label.uppercase(Locale.getDefault())}", margin, y, titlePaint)
+            y += 18f
+            canvas.drawText(
+                "Folio: ${record.folioCode}   •   Estado: ${record.parsedStatus.label}   •   Fecha: ${record.recordDate}",
+                margin,
+                y,
+                labelPaint
+            )
+            y += 12f
+            canvas.drawLine(margin, y, pageWidth - margin, y, linePaint)
+            y += 22f
+
+            canvas.drawText("Asunto: ${record.title}", margin, y, bodyPaint)
+            y += 16f
+            canvas.drawText("Área: ${record.department}   |   Elaboró: ${record.preparedBy}", margin, y, bodyPaint)
+            y += 24f
+
+            canvas.drawText("DATOS DEL FORMATO", margin, y, headerPaint)
+            y += 16f
+            template.fieldSpecs.forEach { spec ->
+                newPageIfNeeded(28f)
+                val value = record.fields[spec.key].orEmpty().ifBlank { "—" }
+                canvas.drawText("${spec.label}:", margin, y, labelPaint)
+                y += 13f
+                canvas.drawText(value.take(90), margin + 10f, y, bodyPaint)
+                y += 17f
+            }
+            y += 8f
+
+            newPageIfNeeded(32f)
+            canvas.drawText("LISTA DE VERIFICACIÓN", margin, y, headerPaint)
+            y += 16f
+            template.defaultChecklistItems.forEach { item ->
+                newPageIfNeeded(18f)
+                val checked = record.checklistStates[item] == true
+                val mark = if (checked) "[✓]" else "[ ]"
+                canvas.drawText("$mark  $item", margin + 4f, y, bodyPaint)
+                y += 16f
+            }
+            y += 10f
+
+            if (!record.observations.isNullOrBlank()) {
+                newPageIfNeeded(44f)
+                canvas.drawText("OBSERVACIONES", margin, y, headerPaint)
+                y += 16f
+                record.observations.chunked(88).forEach { chunk ->
+                    newPageIfNeeded(16f)
+                    canvas.drawText(chunk, margin + 4f, y, bodyPaint)
+                    y += 14f
+                }
+                y += 16f
+            }
+
+            newPageIfNeeded(70f)
+            y += 24f
+            canvas.drawLine(margin, y, margin + 210f, y, linePaint)
+            canvas.drawLine(pageWidth - margin - 210f, y, pageWidth - margin, y, linePaint)
+            y += 14f
+            val sigState = if (record.signatureConfirmed) "Firmado digitalmente" else "Pendiente de firma"
+            canvas.drawText("Elaboró: ${record.preparedBy} ($sigState)", margin, y, labelPaint)
+            canvas.drawText("Autorizó / Revisó", pageWidth - margin - 210f, y, labelPaint)
+
+            pdf.finishPage(page)
+            val baos = ByteArrayOutputStream()
+            pdf.writeTo(baos)
+            pdf.close()
+
+            persistAndPrepareShare(context, fileName, "application/pdf", baos.toByteArray())
+        }
+    }
+
+    internal fun persistAndPrepareShare(
         context: Context,
         fileName: String,
         mimeType: String,
